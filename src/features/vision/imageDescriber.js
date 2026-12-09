@@ -11,9 +11,15 @@ async function fetchBuffer(url) {
   return Buffer.from(buf);
 }
 
-// Extract first frame of GIF as JPEG buffer
-async function gifFirstFrame(buffer) {
+// Fit inside 512 px, JPEG. Ollama does not downscale for gemma4: a 2200 px photo was ~1,090 image tokens and 37 s
+// on bot-01; at 512 px it is ~120 tokens and ~3.7 s, and the model still reads label text. Below 512 the token
+// count stops dropping (measured 2026-12-09). For GIFs this takes the first frame.
+export const VISION_MAX_PX = 512;
+async function shrinkForVision(buffer) {
   return sharp(buffer, { pages: 1 })
+    .rotate()
+    .resize(VISION_MAX_PX, VISION_MAX_PX, { fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#ffffff' })
     .jpeg({ quality: 85 })
     .toBuffer();
 }
@@ -27,7 +33,7 @@ export async function prepareAttachment(attachment) {
     const buffer = await fetchBuffer(attachment.url);
     const isGif = /\.gif$/i.test(attachment.name ?? '') || attachment.contentType?.includes('gif');
 
-    const finalBuffer = isGif ? await gifFirstFrame(buffer) : buffer;
+    const finalBuffer = await shrinkForVision(buffer);
     return { base64: finalBuffer.toString('base64'), isGif };
   } catch {
     return null;
