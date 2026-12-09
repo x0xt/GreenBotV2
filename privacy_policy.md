@@ -1,58 +1,96 @@
-Privacy Policy for GreenBot
-Effective Date: April 14, 2026
+# Privacy Policy for GreenBot
 
-Introduction
-This Privacy Policy outlines how GreenBot ("the Bot," "we," "us," "our") collects, uses, and stores information when you interact with it on Discord ("the Service").
+**Effective date: December 9, 2026** (replaces the policy of April 14, 2026)
 
-**Data collection is opt-in by interaction.** The Bot does not collect, store, or process any data about you unless you directly interact with it first (by mentioning it, replying to it, or messaging it in DMs). If you have never interacted with the Bot, no data about you is stored.
+This policy explains what GreenBot ("the Bot") collects when it runs in a Discord server ("the Service"), what it does
+with it, and how to get it removed. It describes the Bot as it actually runs. Where an earlier version of this policy
+promised something the Bot no longer does, this version says so.
 
-1. Information We Collect
-All data is stored locally on the private server hosting the Bot and is never shared with third parties.
+## The short version
 
-User-Provided Content:
+- Everything stays on the private server that hosts the Bot. Nothing is sold, shared with third parties, or sent to
+  any outside AI service. The language model runs on that server.
+- **Some data is collected from everyone in the server, not only from people who talk to the Bot:** images people
+  post and per-person word counts (see section 1). The April 2026 policy said collection
+  was "opt-in by interaction". That stopped being true and is withdrawn.
+- The full text of conversations is kept only for exchanges **with** the Bot.
+- To see or delete what is stored about you, contact the Bot Owner (section 5).
 
-Message Content (Memory): When you directly interact with the Bot, the content of your messages is saved to a private text file associated with your User ID. This serves as conversational context for future interactions. No data is collected from users who have not directly interacted with the Bot.
+## 1. What is collected
 
-Media Files: The Bot scans messages for media attachments and URLs (images, GIFs, videos). If a file meets the configured criteria (valid file type, under 50MB), a copy may be downloaded and stored in a local media pool on the server.
+**From everyone in a server where the Bot is present**
 
-Suggestions: When you use the /suggest command, your suggestion text, username, and User ID are posted to a designated channel within the server.
+| Data | What exactly | Why |
+|---|---|---|
+| Images you post | Images, GIFs and short videos posted in the server may be downloaded to a local pool (max 500 files, oldest deleted first) after an automated content check. | The Bot re-posts random pool images as a joke. |
+| Word counts | Your user ID and the words you use most (up to 200 words, each with a count), from your messages in the server. Common words are ignored. **No sentences or message text are stored this way.** | So the Bot can occasionally joke about the things you talk about most. |
+| Recent channel messages (in memory only) | The last few messages in a channel, held in memory for up to 15 minutes and never written to disk. | So replies fit the conversation. Lost on every restart. |
 
-Discord User Information:
+**From people who interact with the Bot** (mention it, reply to it, DM it, or are replied to by it)
 
-User ID and username are stored solely to associate you with your own data (memory file, suggestions).
+| Data | What exactly | Why |
+|---|---|---|
+| Chat log | Your username, your message, and the Bot's reply, with date and channel. | Lets the Bot Owner review and improve the Bot. |
+| Message counts | Your user ID and how many times the Bot has replied to you. | Easter-egg messages at 100 / 250 / 1,000. |
+| Reply feedback | Per user ID: whether the Bot's replies to you got a reaction, a reply, or a laugh, counted per reply style (e.g. caps or not, short or long). No message text. | The Bot learns which kind of reply lands with whom. |
+| Short-term conversation (in memory only) | The last few exchanges in a channel, for up to 30 minutes, never written to disk. | Multi-message conversations. Lost on every restart. |
 
-2. How We Use Your Information
-Data collected is used exclusively for:
+**From people who use commands**
 
-- Generating AI responses and maintaining conversational memory across sessions.
-- Executing slash commands (/health, /mem, /suggest, /todo).
-- Enabling the random media interjection feature.
-- Allowing the Bot Owner to administer the media pool.
-- Logging and debugging to ensure Bot stability.
+- `/suggest`: your suggestion text, username and user ID are stored and posted to a suggestions channel.
+- `/todo` (owner only), `/roast`, `/health`, `/stats`, `/depth`, `/uptime`, `/lobotomy`: used to run the command.
+  `/roast` sends the target's name to the local model like any other message.
 
-3. Data Storage, Retention, and Security
-Storage: All data is stored in private files on the Bot's host server. No data is sent to third-party services.
+**Content checks on images**
 
-Data Retention:
-- User Memory: Automatically pruned to a maximum of 300 lines. Oldest messages are removed as new ones are added.
-- Media Pool: Automatically pruned to a maximum of 100 files. Oldest files are removed as new ones are added.
+Images considered for the pool are checked by a local image classifier (nsfwjs) and against a list of blocked image
+hashes. For blocked images, the hash, source URL and classifier result are logged so the same file is never saved
+again. Blocked images themselves are not kept.
 
-Security: Reasonable measures are taken to secure the server and its data. No online service can be guaranteed 100% secure.
+## 2. How it is used
 
-4. Your Rights and Data Control
-You have direct control over your stored data at any time.
+Only to run the Bot: generating replies, running commands, re-posting pool images, the features listed above, and
+debugging. Data is not used for advertising, not sold, not used to train AI models, and not combined with data from
+outside the server.
 
-Accessing Your Data: Use /mem show to view a recent snippet of your stored message history.
+Messages and images are processed by a language model running on the Bot's own server. They are not sent to any AI
+company.
 
-Deleting Your Data: Use /mem clear to permanently delete your entire message history from the server.
+## 3. Where it is stored and for how long
 
-Media Removal: To have specific media you posted removed from the Bot's pool, contact the Bot Owner directly.
+All data is stored in files on the private server that hosts the Bot. Access is limited to the Bot Owner and the
+server's administrators.
 
-Opting Out: Because data collection is triggered only by direct interaction, you can opt out at any time simply by not interacting with the Bot. To have existing data removed, use /mem clear or contact the Bot Owner.
+| Data | Kept |
+|---|---|
+| Image pool | Until pushed out by newer images (500-file limit), or removed on request. |
+| Chat log | Until removed by the Bot Owner or on request. |
+| Message counts, word counts, reply feedback | Until removed on request. Word lists keep only your top 200 words, so words you stop using fall off as new ones come in. |
+| Suggestions | Until removed by the Bot Owner or on request. |
+| In-memory context | 15–30 minutes, and gone on every restart. |
 
-5. Changes to This Privacy Policy
-This policy may be updated periodically. Significant changes will be announced in a designated channel within the Discord server.
+No online service can be guaranteed 100 % secure; reasonable measures are taken to protect the server.
 
-6. Contact
-For questions or data-related requests, contact the Bot Owner, whoq, via direct message or by mentioning them in the GreenWeb server.
-https://disboard.org/server/584690946785017856
+## 4. Earlier collection
+
+Versions of the Bot before April 2026 kept a per-user "memory" file of message snippets with a `/mem` command. That
+feature, and `/mem`, no longer exist.
+
+## 5. Your choices
+
+- **See or delete your data:** message or mention the Bot Owner (below) and say what you want removed: your chat-log
+  entries, counts, word list, feedback, suggestions, or specific images. Removal is done by hand, normally within a
+  few days.
+- **Stop collection:** avoiding the Bot stops chat logging, message counts and reply feedback. Image and word-count
+  collection applies to everyone in the server; to be excluded from those, ask the Bot Owner.
+- Server administrators can remove the Bot from a server at any time.
+
+## 6. Changes
+
+This policy will be updated when the Bot's data handling changes. Significant changes are announced in the Discord
+server and recorded in the repository history.
+
+## 7. Contact
+
+Bot Owner: **whoq**, by direct message or by mentioning them in the GreenWeb server
+(https://disboard.org/server/584690946785017856).

@@ -26,3 +26,8 @@ data/todo/*.db-wal
 
 medias/pool/
 logs/
+
+# runtime state — never commit member data (2026-12-09)
+data/*
+!data/.gitkeep
+logs/
