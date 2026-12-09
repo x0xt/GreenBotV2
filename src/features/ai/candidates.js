@@ -1,3 +1,5 @@
+import { EXAMPLE_REPLIES } from './persona.js';
+
 // Best-of-N replies (2026-12-09). A text reply costs ~1 s on bot-01 because the persona prefix is cached, so there is
 // room to ask for a few and keep the best. Each candidate gets a different joke "shape" so they actually differ,
 // and a cheap scorer picks the most GREENBOT one. No extra model, no extra prefill: the shape hint sits at the very
@@ -16,15 +18,15 @@ const WHO = [
   'the Department of Agriculture', 'Duracell', 'the Boy Scouts', 'Union Pacific', 'the Weather Channel', 'Radio Shack',
   'the zoning commission', 'Monsanto', 'the Census Bureau', 'the Coast Guard', 'Hostess', 'the Tennessee Valley Authority',
 ];
+// Each shape is a hint for the end of the prompt plus an opener the draft is forced to start with (raw mode, see
+// persona.js). The opener is what kills the "X is ..." template; the hint says where to take it.
 export const SHAPES = [
-  () => 'turn it back on them: accuse THEM of something oddly specific',
-  (r) => `state one fake fact about it involving ${pickOne(WHO, r)} and the year ${1931 + Math.floor(r() * 70)}`,
-  () => 'give them a short deadpan instruction',
-  () => 'agree way too hard, then go somewhere unhinged',
-  () => 'dismiss it in a few words, like it bores you',
-  () => 'act like you already knew, and say exactly how you knew',
-  (r) => `blame ${pickOne(WHO, r)} for it, with one specific detail`,
-  () => 'give a weirdly exact number about it',
+  (r) => ({ hint: 'turn it back on them: accuse THEM of something oddly specific', pre: pickOne(['you', 'your', 'says the guy who'], r) }),
+  (r) => { const y = 1931 + Math.floor(r() * 70); return { hint: `one fake fact about it involving ${pickOne(WHO, r)} and the year ${y}`, pre: `in ${y},` }; },
+  (r) => ({ hint: 'give them a short deadpan instruction', pre: pickOne(['go', 'check', "don't", 'stop', 'look'], r) }),
+  (r) => ({ hint: 'act like you already knew, and say exactly how', pre: pickOne(['i knew', 'i saw', 'i told'], r) }),
+  (r) => ({ hint: 'give a weirdly exact number about it', pre: pickOne(['exactly', "that's", 'about'], r) }),
+  (r) => ({ hint: `blame ${pickOne(WHO, r)} for it, with one specific detail`, pre: pickOne(['blame', 'ask', 'that was'], r) }),
 ];
 
 const STOP = new Set(('the a an and or but if then so to of in on at for with from by is are was were be been am i you he she it we ' +
@@ -97,7 +99,10 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
   const n = norm(t);
   if (u && (n === u || (theirs.size >= 3 && echoed / theirs.size > 0.8) || (u.split(' ').length >= 2 && n.startsWith(u)))) { s -= 3; why.push('parrot'); }
   // Reciting the shape hint ("blame the Postal Service for it.") instead of doing it.
-  if (shape && n.includes(norm(shape).split(' ').slice(0, 4).join(' '))) { s -= 3; why.push('recited'); }
+  const hint = typeof shape === 'string' ? shape : shape?.hint;
+  if (hint && n.includes(norm(hint).split(' ').slice(0, 4).join(' '))) { s -= 3; why.push('recited'); }
+  // Pasting one of the persona's own example lines ("canned. 1950s civil defense ration...") is funny once, not weekly.
+  if (EXAMPLE_REPLIES.some(ex => { const e = norm(ex).split(' '); return e.length >= 5 && n.includes(e.slice(0, 5).join(' ')); })) { s -= 3; why.push('copied'); }
   if (/\n/.test(t)) { s -= 1; why.push('multiline'); }
 
   // Specific beats vague.
@@ -123,7 +128,7 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
   return { score: +s.toFixed(2), why };
 }
 
-// Pick shape hints for n candidates: first is none, the rest distinct random shapes.
+// Pick shapes for n candidates: first is null (the model's own pick: no hint, no opener), the rest distinct.
 export function pickShapes(n, rand = Math.random) {
   const pool = [...SHAPES];
   const out = [null];
@@ -131,7 +136,7 @@ export function pickShapes(n, rand = Math.random) {
   return out;
 }
 
-// Generate up to n candidates with gen(shapeHint) and return the best { text, score, why, shape, all }.
+// Generate up to n candidates with gen(shape) (shape = null or { hint, pre }) and return the best { text, score, why, shape, all }.
 // Sequential on purpose: Ollama on bot-01 runs one request at a time, and the cached prefix makes 2..n cheap.
 // Stops early once a candidate is clearly good, so the common case costs fewer calls.
 export async function bestOf(n, gen, ctx, { goodEnough = 2.5 } = {}) {

@@ -7,11 +7,25 @@ lie / a signal / what they want you to think"), 4.5 % had a single number, and t
 was mostly ignored.
 
 Added
-- **Best of 3** (`src/features/ai/candidates.js`): up to 3 drafts per reply, each nudged toward a different joke shape,
-  and a scorer keeps the one that reacts to what was said, is specific, and isn't something he said recently. On 48
-  real prompts vs v2.2.0: template opener 83 % → 40 %, has a number 8 % → 31 %, vague filler 27 % → 8 %. Costs
-  ~3–4 s per reply instead of ~1 s on CPU. `GREENBOT_BEST_OF=1` turns it off.
-- `PICK:` journal line per reply: chosen score, why, the other drafts' scores, which shape won.
+- **Best of 3** (`src/features/ai/candidates.js`): up to 3 drafts per reply. Drafts 2–3 each get a joke shape: a
+  hint plus a **prefilled opener** ("you", "in 1967,", "go"…) via Ollama raw mode, so they can't open with the
+  template. A scorer keeps the draft that reacts to what was said, is specific, and isn't something he said recently.
+- **Persona in code** (`src/features/ai/persona.js`): Modelfile7's text, two template-teaching examples replaced, four
+  examples of other joke shapes added. The Modelfile persona is still what `GREENBOT_BEST_OF=1` uses.
+- `PICK:` journal line per reply: chosen score, why, the other drafts' scores, which shape/opener won.
+
+Measured on 43 real prompts with his model (v2.2.0 single reply → v2.3.0):
+
+| | v2.2.0 | v2.3.0 |
+|---|---|---|
+| opens with "X is/means…" | 84 % | 19 % |
+| has a number | 2 % | 44 % |
+| vague filler (lie/signal/control…) | 47 % | 7 % |
+| talks to "you" | 35 % | 58 % |
+| time per text reply on bot-01 | ~1 s | ~3–4 s |
+
+Tried and dropped: temperature 0.9 plus a style line (worse, parrots); drafts in parallel with `OLLAMA_NUM_PARALLEL=3`
+(3.0 s → 2.1 s, but a second ~3.5 GB model copy on a 10 GB VM); "don't open with X is" alone (84 % → 77 %).
 
 Fixed
 - **Butt-ins on images were blind.** The image was downloaded and shrunk but never sent to the model on the

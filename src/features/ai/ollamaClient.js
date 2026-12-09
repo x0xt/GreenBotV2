@@ -19,7 +19,7 @@ function randomTokenBudget(depth = 0) {
   return Math.floor(Math.random() * 50) + 100;                   // long:   100-150
 }
 
-function trimToSentence(text) {
+export function trimToSentence(text) {
   if (!text) return text;
   if (/[.!?]$/.test(text)) return text;
   const end = Math.max(text.lastIndexOf('.'), text.lastIndexOf('!'), text.lastIndexOf('?'));
@@ -97,6 +97,38 @@ export async function ollamaChat(messages, depth = 0, { hasImage = false, tag = 
     const thinkEnd = raw.indexOf('</think>');
     const out = (thinkEnd !== -1 ? raw.slice(thinkEnd + 8) : raw.replace(/<think>[\s\S]*/gi, '')).trim();
     return trimToSentence((out || '…').slice(0, 1900).trim());
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// Raw-mode call for best-of-N drafts (2026-12-09): `prompt` is already rendered (persona.renderRaw) and may end in a
+// prefilled opener; the model continues from there. Same budget/temperature rules and journal line as ollamaChat.
+export async function ollamaRaw(prompt, stop, depth = 0, { tag = '', budgetScale = 1, tempOffset = 0 } = {}) {
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), REQ_TIMEOUT_MS);
+  const budget = Math.round(randomTokenBudget(depth) * budgetScale);
+  try {
+    const res = await fetch(`${OLLAMA_HOST}/api/generate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        prompt,
+        raw: true,
+        stream: false,
+        keep_alive: -1,
+        options: { num_predict: budget, temperature: Math.max(0.5, tempForDepth(depth) + tempOffset), stop }
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`ollama ${res.status} ${res.statusText} :: ${body}`);
+    }
+    const data = await res.json().catch(e => { throw new Error(`ollama JSON parse error :: ${e?.message || e}`); });
+    console.log(`LLM: ${tag} raw prompt=${data?.prompt_eval_count ?? '?'}tok eval=${((data?.prompt_eval_duration ?? 0) / 1e9).toFixed(1)}s total=${((data?.total_duration ?? 0) / 1e9).toFixed(1)}s`);
+    return String(data?.response ?? '');
   } finally {
     clearTimeout(t);
   }

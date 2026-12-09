@@ -3,7 +3,8 @@ import { logChat } from '../../lib/chatLogger.js';
 // file: src/features/ai/aiHandler.js
 import { EmbedBuilder } from 'discord.js';
 import { schedule, breakerOpen, recordFailure } from './backpressure.js';
-import { ollamaChat, ollamaNovel } from './ollamaClient.js';
+import { ollamaChat, ollamaNovel, ollamaRaw, trimToSentence } from './ollamaClient.js';
+import { SYSTEM, renderRaw, RAW_STOP } from './persona.js';
 import { shapeWithSeed } from './tone.js';
 import { getHistory, pushHistory } from './conversationHistory.js';
 import { getDepth, incrementDepth } from './depthTracker.js';
@@ -189,8 +190,17 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
       ];
   // Same messages with a joke-shape hint on the end of the last turn (candidates.js); null = as is.
   const withShape = (shape) => shape
-    ? [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n[this one: ${shape}]` }]
+    ? [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n[this one: ${shape.hint}]` }]
     : messages;
+  // One best-of-N draft. Text: raw mode with persona.js and the shape's opener prefilled. Images: chat API (raw mode
+  // can't carry the image), same persona as a system message, hint only.
+  const draft = async (shape, depth, callOpts) => {
+    if (imageData) return ollamaChat([{ role: 'system', content: SYSTEM }, ...withShape(shape)], depth, callOpts);
+    const pre = shape?.pre ?? '';
+    const out = await ollamaRaw(renderRaw(withShape(shape), pre), RAW_STOP, depth, callOpts);
+    const text = pre ? pre + (/^[\s,.!?']/.test(out) ? '' : ' ') + out : out;
+    return trimToSentence(text.replace(/<\/?think>/gi, '').trim().slice(0, 1900)) || '…';
+  };
   const repeatScope = msg.guild?.id ?? channelId;
 
   // 4% chance to just not be bothered — fires before hitting the model
@@ -223,9 +233,9 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
       if (isNovel) raw = await ollamaNovel(messages);
       else if (BEST_OF <= 1) raw = await ollamaChat(messages, depth, callOpts);
       else {
-        const best = await bestOf(BEST_OF, (shape) => ollamaChat(withShape(shape), depth, callOpts),
+        const best = await bestOf(BEST_OF, (shape) => draft(shape, depth, callOpts),
           { userText: userMessage, scope: repeatScope, hasImage: !!imageData });
-        console.log(`PICK: ${best.score} [${best.why.join(',')}] of ${best.all.length} (${best.all.map(c => c.score).join('/')}) shape=${best.shape ? JSON.stringify(best.shape) : '-'}`);
+        console.log(`PICK: ${best.score} [${best.why.join(',')}] of ${best.all.length} (${best.all.map(c => c.score).join('/')}) shape=${best.shape ? JSON.stringify(best.shape.hint) + ' pre=' + JSON.stringify(best.shape.pre) : '-'}`);
         raw = best.text;
       }
       rememberReply(repeatScope, raw);

@@ -41,20 +41,25 @@ the longer one person keeps talking to him in a session, the weirder (higher tem
    "mention your obsessions rarely". That made him repeat the same three.
 4. **Model.** `ollama /api/chat`, thinking off, with a random token budget and temperature that scale with how deep
    the conversation is.
-5. **Best of 3** (`src/features/ai/candidates.js`). He drafts up to 3 replies and sends the most GREENBOT one. Each
-   draft after the first gets a different joke shape on the end of the prompt (accuse them of something specific,
-   one fake fact with a random company and year, a deadpan instruction, agree too hard…). A cheap scorer picks: it
-   rewards reacting to their actual words, numbers and names, and talking to *them*; it punishes the "X is/means a
-   lie/signal…" template, vague filler (signal, control, the void…), parroting, reciting the hint, and anything he said
-   in the last ~60 replies on that server. Drafts 2–3 reuse the cached prompt, so each costs ~1 s on CPU; a good first
-   draft ships right away. `GREENBOT_BEST_OF=1` = the old single call.
+5. **Best of 3** (`candidates.js`, `persona.js`). He drafts up to 3 replies and sends the most GREENBOT one.
+   - Draft 1 is the model's own pick. Drafts 2–3 each get a joke shape: a hint at the end of the prompt (accuse
+     them of something specific, one fake fact with a random company and year, a deadpan instruction…) **and an
+     opener the draft must start with** ("you", "in 1967,", "go", "says the guy who"…). Text drafts use Ollama's raw
+     mode with the Gemma 4 turn format so the opener can be prefilled. That is what stops a 2B model opening every
+     reply with "X is …". Image drafts go through the chat API (hint only).
+   - The persona comes from `persona.js`: Modelfile7's text with two template-teaching examples swapped for four
+     other joke shapes. With `GREENBOT_BEST_OF=1` the Modelfile's own persona is used, exactly as before v2.3.0.
+   - A cheap scorer picks: it rewards reacting to their actual words, numbers and names, and talking to *them*. It
+     punishes the "X is/means a lie/signal…" template, vague filler, parroting, reciting the hint, pasting a persona
+     example, and anything said in the server's last ~60 replies. Drafts 2–3 reuse the cached prompt (~1 s each on
+     CPU); a good draft ships early.
 6. **Shaping.** Lowercase by default; sometimes ALL CAPS; rarely sPoNgEcAsE. Trimmed to a full sentence.
 
 Every model call writes one journal line, so "did he see the image?" is a grep, not a guess:
 
 ```
 LLM: targeted room reply learn case=lower length=normal heat=cool hook=obsession obsession=grain silos img prompt=742tok eval=2.1s total=3.0s
-PICK: 4 [echo1,number,agency,you] of 3 (4/2/1.5) shape="state one fake fact about it involving the county water board and the year 1967"
+PICK: 2.5 [number,proper1,you] of 2 (2.5/0.5) shape="one fake fact about it involving the Postal Service and the year 1937" pre="in 1937,"
 ```
 
 ## Learning (`src/features/learn/`)
@@ -168,7 +173,7 @@ Modelfile, `ollama stop greenbot` before recreating it, or the old pinned copy k
 | `DATA_DIR` | no | Default `./data`. |
 | `SUMMON_COOLDOWN_MS`, `REPLY_TO_MEDIA_PROB`, `REPLY_TO_MEDIA_COOLDOWN_MS` | no | Tuning for unprompted replies. |
 | `LEARN_ENABLED` | no | `0` turns learning off. |
-| `GREENBOT_BEST_OF` | no | Drafts per reply, default `3`. `1` = one model call, as before v2.3.0. |
+| `GREENBOT_BEST_OF` | no | Drafts per reply, default `3`. `1` = one chat call with the Modelfile persona, exactly as before v2.3.0. |
 | `ABOUT_FAQ_*`, `ABOUT_SERVER_ID` | no | The "what is this server about" auto-reply. |
 
 ### Local / plain Node
@@ -200,7 +205,7 @@ src/
   index.js                 client, intents, event + command loading
   events/                  messageCreate (all triggers), messageReactionAdd, interactionCreate, …
   commands/                slash commands
-  features/ai/             aiHandler (builds every reply), candidates (best-of-N + scorer), channelContext, obsessions, ollamaClient, tone, history, depth
+  features/ai/             aiHandler (builds every reply), candidates (best-of-N + scorer), persona, channelContext, obsessions, ollamaClient, tone, history, depth
   features/learn/          per-person learning (self-contained; see above)
   features/vision/         image download + 512 px shrink for the model
   features/media/          image pool collector + picker
