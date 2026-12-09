@@ -14,6 +14,7 @@ import { SPAMMER_INSULTS, MERGE_WINDOW_MS, IMAGE_ATTEMPT_PROB, BOT_REPLACEMENTS,
 import { notifyTimeout } from '../../shared/notifyTimeout.js';
 import { trackAndCheck } from './milestones.js';
 import { prepareAttachment } from '../vision/imageDescriber.js';
+import { scrubText, buildRoomContext, getReplyTarget } from './channelContext.js';
 
 // Strip mathematical unicode that poisons conversation history
 // Only targets the specific ranges that caused the mirror hall snowball
@@ -82,9 +83,16 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
     a => /\.(jpe?g|png|gif|webp)$/i.test(a.name ?? '') || a.contentType?.startsWith('image/')
   );
 
-  const [imageData, mergedContent] = await Promise.all([
-    attachment ? prepareAttachment(attachment).catch(() => null) : Promise.resolve(null),
+  // What this message replies to (text + its image) — before 2026-12-09 the model never saw it
+  const replyTargetP = getReplyTarget(msg, msg.client?.user?.id).catch(() => null);
+  const imageP = attachment
+    ? prepareAttachment(attachment).catch(() => null)
+    : replyTargetP.then(rt => rt?.attachment ? prepareAttachment(rt.attachment).catch(() => null) : null);
+
+  const [imageData, mergedContent, replyTarget] = await Promise.all([
+    imageP,
     coalesceUserMessage(msg.author.id, (msg.content || '').trim()),
+    replyTargetP,
   ]);
 
   // extract embed context — titles and descriptions from link previews
@@ -100,18 +108,7 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
     .join(' | ');
 
   // light scrubbing to avoid grotesque context injections while preserving attitude
-  const content = mergedContent
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/https?:\/\/(?:tenor\.com|giphy\.com|media\.tenor\.com|i\.giphy\.com)\S*/gi, 'a gif')
-    .replace(/https?:\/\/\S*\.gif\S*/gi, 'a gif')
-    .replace(/https?:\/\/\S+/g, 'a link')
-    .replace(/<a?:(\w+):\d+>/g, (_, name) => name)
-    .replace(/<@[!&]?\d+>/g, '')
-    .replace(/<#\d+>/g, '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/^!gb\s*/i, '')
-    .trim();
+  const content = scrubText(mergedContent);
 
   const extras = [embedContext ? `embed: ${embedContext}` : ''].filter(Boolean).join(', ');
   const fullContent = extras ? `${content} [${extras}]`.trim() : content;
@@ -138,6 +135,16 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   // produced generic shouting for about half of all replies (bot-01 logs, 2026-10-08).
   const userMessage = base || describeNonText(msg, !!imageData);
 
+  // What the model actually reads this turn: the room, what's being replied to, then the message.
+  // Only userMessage goes into conversation history — the room block is rebuilt fresh every time.
+  const room = buildRoomContext(msg, interjecting ? 6 : undefined);
+  const speaker = (msg.member?.displayName || msg.author.globalName || msg.author.username || 'someone').slice(0, 32);
+  const modelContent = [
+    room,
+    replyTarget?.note,
+    room || replyTarget ? `[${speaker} to you:] ${userMessage}` : userMessage,
+  ].filter(Boolean).join('\n');
+
   // Spam rage mode — if channel is in rage, mirror back instead of hitting the model
   const rageWord = checkRage(msg.channel.id, msg.author.id);
   if (rageWord) {
@@ -157,11 +164,11 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   const historyContent = imageNote ? `${userMessage} ${imageNote}`.trim() : userMessage;
 
   const currentUserMsg = imageData
-    ? { role: 'user', content: userMessage, images: [imageData.base64] }
-    : { role: 'user', content: userMessage };
+    ? { role: 'user', content: modelContent, images: [imageData.base64] }
+    : { role: 'user', content: modelContent };
 
   const messages = interjecting
-    ? [{ role: 'user', content: `[you're lurking. someone just posted this in the server. if you have something sharp and specifically funny about this exact post, say it in one line. make it contextual, not random.]\n"${userMessage}"` }]
+    ? [{ role: 'user', content: `[you're lurking. someone just posted this in the server. if you have something sharp and specifically funny about this exact post, say it in one line. make it contextual, not random.]\n${room ? room + '\n[the post:] ' : ''}"${userMessage}"` }]
     : [
         ...getHistory(channelId),
         currentUserMsg,
