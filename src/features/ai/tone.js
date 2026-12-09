@@ -36,7 +36,7 @@ export function shapeWithSeed(text, max = 900, seedStr, targeted = false) {
   const r = rnd01(hash32(seedStr));
 
   if (r < 0.03 && targeted) { t = spongeCaseSeeded(t, seedStr); }
-  else if (r < 0.50) { t = t.toUpperCase(); }
+  else if (r < 0.20) { t = t.toUpperCase(); }   // was 0.50 — 41 % of replies were caps (2026-12-09 log review)
   else { t = t.toLowerCase(); }
 
   if (t.length <= max) return t;

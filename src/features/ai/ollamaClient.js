@@ -66,7 +66,7 @@ export async function ollamaNovel(messages) {
   }
 }
 
-export async function ollamaChat(messages, depth = 0, { hasImage = false } = {}) {
+export async function ollamaChat(messages, depth = 0, { hasImage = false, tag = '' } = {}) {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), REQ_TIMEOUT_MS);
   const budget = hasImage ? Math.max(randomTokenBudget(depth), 120) : randomTokenBudget(depth);
@@ -89,6 +89,8 @@ export async function ollamaChat(messages, depth = 0, { hasImage = false } = {})
       throw new Error(`ollama ${res.status} ${res.statusText} :: ${body}`);
     }
     const data = await res.json().catch(e => { throw new Error(`ollama JSON parse error :: ${e?.message || e}`); });
+    // One journal line per reply: what went in and what it cost (added 2026-12-09 — "did he see the image?" was a guess)
+    console.log(`LLM: ${tag}${hasImage ? ' img' : ''} prompt=${data?.prompt_eval_count ?? '?'}tok eval=${((data?.prompt_eval_duration ?? 0) / 1e9).toFixed(1)}s total=${((data?.total_duration ?? 0) / 1e9).toFixed(1)}s`);
     const raw = data?.message?.content ?? '';
     // extract only what comes after </think> — if no closing tag, the whole response is thinking, discard it
     const thinkEnd = raw.indexOf('</think>');
