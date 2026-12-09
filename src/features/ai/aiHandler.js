@@ -16,6 +16,7 @@ import { trackAndCheck } from './milestones.js';
 import { prepareAttachment } from '../vision/imageDescriber.js';
 import { scrubText, buildRoomContext, getReplyTarget } from './channelContext.js';
 import { pickObsession } from './obsessions.js';
+import * as learn from '../learn/index.js';
 
 // Strip mathematical unicode that poisons conversation history
 // Only targets the specific ranges that caused the mirror hall snowball
@@ -140,8 +141,10 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   // Only userMessage goes into conversation history — the room block is rebuilt fresh every time.
   const room = buildRoomContext(msg, interjecting ? 6 : undefined);
   const speaker = (msg.member?.displayName || msg.author.globalName || msg.author.username || 'someone').slice(0, 32);
-  const obsession = pickObsession(msg.channel.id);
-  const obsessionNote = obsession ? `[this one: tie it to ${obsession}]` : '';
+  // learn/ picks case/length/heat/hook per person when it's plugged in; null → the fixed odds from before
+  const knobs = msg.author.bot ? null : learn.chooseKnobs(msg.author.id, msg.channel.id);
+  const obsession = knobs ? null : pickObsession(msg.channel.id);
+  const obsessionNote = knobs ? knobs.hint : (obsession ? `[this one: tie it to ${obsession}]` : '');
   const modelContent = [
     room,
     replyTarget?.note,
@@ -203,8 +206,8 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
     try {
       const raw = isNovel
         ? await ollamaNovel(messages)
-        : await ollamaChat(messages, getDepth(msg.author.id), { hasImage: !!imageData, tag: `${interjecting ? 'interject' : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}` });
-      return shapeWithSeed(raw, isNovel ? 1900 : 1800, `${msg.id}:${msg.author.id}`, !interjecting);
+        : await ollamaChat(messages, getDepth(msg.author.id), { hasImage: !!imageData, tag: `${interjecting ? 'interject' : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}${knobs ? ` ${knobs.tag}` : ''}`, budgetScale: knobs?.budgetScale ?? 1, tempOffset: knobs?.tempOffset ?? 0 });
+      return shapeWithSeed(raw, isNovel ? 1900 : 1800, `${msg.id}:${msg.author.id}`, !interjecting, knobs?.caseMode ?? null);
     } catch (e) {
       console.error('OLLAMA ERR:', e);
       recordFailure();
@@ -275,7 +278,8 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
 
   // ALWAYS reply something (even if model timed out)
   const sent = humanize(options);
-  await msg.reply(sent).catch((e) => console.error('reply err:', e?.message || e));
+  const sentMsg = await msg.reply(sent).catch((e) => { console.error('reply err:', e?.message || e); return null; });
+  if (!isNovel) learn.recordSent(sentMsg, msg.author.id, msg.channel.id, knobs);
 
   // Log what actually went out (ping + text + images), not the raw model output — skip bots (human-only policy)
   if (!msg.author.bot) {

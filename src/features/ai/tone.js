@@ -31,11 +31,14 @@ function stripSelfIntro(text) {
     .trim();
 }
 
-export function shapeWithSeed(text, max = 900, seedStr, targeted = false) {
+// caseMode 'upper' | 'lower' comes from learn/ when it's on; null = the old seeded coin flip.
+export function shapeWithSeed(text, max = 900, seedStr, targeted = false, caseMode = null) {
   let t = stripSelfIntro((text || '').replace(/\s+/g, ' ').trim());
   const r = rnd01(hash32(seedStr));
 
   if (r < 0.03 && targeted) { t = spongeCaseSeeded(t, seedStr); }
+  else if (caseMode === 'upper') { t = t.toUpperCase(); }
+  else if (caseMode === 'lower') { t = t.toLowerCase(); }
   else if (r < 0.20) { t = t.toUpperCase(); }   // was 0.50 — 41 % of replies were caps (2026-12-09 log review)
   else { t = t.toLowerCase(); }
 

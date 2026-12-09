@@ -66,10 +66,11 @@ export async function ollamaNovel(messages) {
   }
 }
 
-export async function ollamaChat(messages, depth = 0, { hasImage = false, tag = '' } = {}) {
+export async function ollamaChat(messages, depth = 0, { hasImage = false, tag = '', budgetScale = 1, tempOffset = 0 } = {}) {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), REQ_TIMEOUT_MS);
-  const budget = hasImage ? Math.max(randomTokenBudget(depth), 120) : randomTokenBudget(depth);
+  const rawBudget = Math.round(randomTokenBudget(depth) * budgetScale);
+  const budget = hasImage ? Math.max(rawBudget, 120) : rawBudget;
   try {
     const res = await fetch(`${OLLAMA_HOST}/api/chat`, {
       method: 'POST',
@@ -80,7 +81,7 @@ export async function ollamaChat(messages, depth = 0, { hasImage = false, tag = 
         stream: false,
         think: false,
         keep_alive: -1,
-        options: { num_predict: budget, temperature: tempForDepth(depth) }
+        options: { num_predict: budget, temperature: Math.max(0.5, tempForDepth(depth) + tempOffset) }
       }),
       signal: controller.signal
     });

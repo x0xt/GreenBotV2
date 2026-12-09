@@ -13,6 +13,7 @@ import { cooldownOk, roll } from '../shared/probability.js';
 import { getRandomImage } from '../features/media/imagePool.js';
 
 import { MYSTIQUE_EVASIVE_LINES } from '../shared/constants.js';
+import * as learn from '../features/learn/index.js';
 
 
 
@@ -48,6 +49,9 @@ export async function execute(msg) {
         return;
       }
     }
+
+    // learn/: word counts + did this reply to / laugh at greenbot (no-op when unplugged)
+    if (!isBot) learn.observeMessage(msg);
 
     // Non-blocking side effects
     Promise.allSettled([

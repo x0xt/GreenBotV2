@@ -1,6 +1,7 @@
 import { Events } from 'discord.js';
 import { handleTodoReaction } from './react/messageReactionAddTodos.js';
 import { handleSuggestionReaction } from './react/messageReactionAddSuggestions.js';
+import * as learn from '../features/learn/index.js';
 
 export const name = Events.MessageReactionAdd;
 export const once = false;
@@ -12,6 +13,9 @@ export async function execute(reaction, user) {
     // Fetch partials if necessary to get complete data
     if (reaction.partial) await reaction.fetch();
     if (reaction.message.partial) await reaction.message.fetch();
+
+    // learn/: a reaction on one of greenbot's replies = that reply landed (no-op when unplugged)
+    learn.observeReaction(reaction, user);
 
     // --- REACTION ROUTER ---
     // Try to handle as a to-do reaction first. If it returns true, we're done.
