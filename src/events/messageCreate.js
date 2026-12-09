@@ -75,6 +75,10 @@ export async function execute(msg) {
     // Tone ON only when targeted
     const targeted = inDM || mentioned || repliedTo;
 
+    // A reply to one of his pool images that is really a command for another bot (an `n.` or `p.` prefix)
+    // is not talking to him: 106 of these got a greenbot reply in the logs before 2026-12-09.
+    if (repliedTo && !mentioned && !inDM && /^[a-z]{1,2}[.!]\w/i.test(raw)) return;
+
     // direct reply but not a mention/DM — 10% chance to just ghost them
     if (repliedTo && !mentioned && !inDM && Math.random() < 0.10) {
       logChat(msg.guild?.id ?? null, msg.author.id, msg.author.username, raw, '(ghosted on purpose)', { channelId: msg.channel.id, type: 'ghost' }).catch(() => {});

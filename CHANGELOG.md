@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.3.0 — 2026-12-09
+
+**Less formula, more GREENBOT.** A log review of 552 replies found 81 % opened with the same template ("X is/means a
+lie / a signal / what they want you to think"), 4.5 % had a single number, and the persona's "specific beats vague"
+was mostly ignored.
+
+Added
+- **Best of 3** (`src/features/ai/candidates.js`): up to 3 drafts per reply, each nudged toward a different joke shape,
+  and a scorer keeps the one that reacts to what was said, is specific, and isn't something he said recently. On 48
+  real prompts vs v2.2.0: template opener 83 % → 40 %, has a number 8 % → 31 %, vague filler 27 % → 8 %. Costs
+  ~3–4 s per reply instead of ~1 s on CPU. `GREENBOT_BEST_OF=1` turns it off.
+- `PICK:` journal line per reply: chosen score, why, the other drafts' scores, which shape won.
+
+Fixed
+- **Butt-ins on images were blind.** The image was downloaded and shrunk but never sent to the model on the
+  interjection path, and most interjections fire on media. He now sees it (and the message it replies to).
+- Replies to his pool images that are commands for another bot (`n.` / `p.` prefixes) no longer get a reply.
+- A leaked few-shot `G:` label at the start of a reply is stripped.
+
 ## v2.2.0 — 2026-12-09
 
 **He reads the room, sees properly, and learns what lands.**

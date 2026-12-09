@@ -17,6 +17,10 @@ import { prepareAttachment } from '../vision/imageDescriber.js';
 import { scrubText, buildRoomContext, getReplyTarget } from './channelContext.js';
 import { pickObsession } from './obsessions.js';
 import * as learn from '../learn/index.js';
+import { bestOf, rememberReply } from './candidates.js';
+
+// Candidates per reply (best-of-N, 2026-12-09). 1 = exactly the old single call.
+const BEST_OF = Math.max(1, Number(process.env.GREENBOT_BEST_OF ?? 3) || 1);
 
 // Strip mathematical unicode that poisons conversation history
 // Only targets the specific ranges that caused the mirror hall snowball
@@ -174,12 +178,20 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
     ? { role: 'user', content: modelContent, images: [imageData.base64] }
     : { role: 'user', content: modelContent };
 
+  // Interjections are stateless. Until 2026-12-09 they never got the image even though it was fetched and shrunk —
+  // most interjections fire on media, so he reacted to pictures blind ("i don't see the image. the context is mine.").
+  const interjectContent = `[you're lurking. someone just posted this in the server. if you have something sharp and specifically funny about this exact post, say it in one line. make it contextual, not random.]\n${room ? room + '\n' : ''}${replyTarget?.note ? replyTarget.note + '\n' : ''}${room ? '[the post:] ' : ''}"${userMessage}"${obsessionNote ? '\n' + obsessionNote : ''}`;
   const messages = interjecting
-    ? [{ role: 'user', content: `[you're lurking. someone just posted this in the server. if you have something sharp and specifically funny about this exact post, say it in one line. make it contextual, not random.]\n${room ? room + '\n[the post:] ' : ''}"${userMessage}"${obsessionNote ? '\n' + obsessionNote : ''}` }]
+    ? [imageData ? { role: 'user', content: interjectContent, images: [imageData.base64] } : { role: 'user', content: interjectContent }]
     : [
         ...getHistory(channelId),
         currentUserMsg,
       ];
+  // Same messages with a joke-shape hint on the end of the last turn (candidates.js); null = as is.
+  const withShape = (shape) => shape
+    ? [...messages.slice(0, -1), { ...messages[messages.length - 1], content: `${messages[messages.length - 1].content}\n[this one: ${shape}]` }]
+    : messages;
+  const repeatScope = msg.guild?.id ?? channelId;
 
   // 4% chance to just not be bothered — fires before hitting the model
   const DISMISSALS = ['k.', 'lol', 'ok', 'cool', 'k', 'whatever', 'yeah', 'no', 'lmao', 'sure'];
@@ -204,9 +216,19 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   // Run through scheduler/backpressure and call the model
   const reply = await schedule(msg.author.id, async () => {
     try {
-      const raw = isNovel
-        ? await ollamaNovel(messages)
-        : await ollamaChat(messages, getDepth(msg.author.id), { hasImage: !!imageData, tag: `${interjecting ? 'interject' : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}${knobs ? ` ${knobs.tag}` : ''}`, budgetScale: knobs?.budgetScale ?? 1, tempOffset: knobs?.tempOffset ?? 0 });
+      const tag = `${interjecting ? 'interject' : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}${knobs ? ` ${knobs.tag}` : ''}`;
+      const depth = getDepth(msg.author.id);
+      const callOpts = { hasImage: !!imageData, tag, budgetScale: knobs?.budgetScale ?? 1, tempOffset: knobs?.tempOffset ?? 0 };
+      let raw;
+      if (isNovel) raw = await ollamaNovel(messages);
+      else if (BEST_OF <= 1) raw = await ollamaChat(messages, depth, callOpts);
+      else {
+        const best = await bestOf(BEST_OF, (shape) => ollamaChat(withShape(shape), depth, callOpts),
+          { userText: userMessage, scope: repeatScope, hasImage: !!imageData });
+        console.log(`PICK: ${best.score} [${best.why.join(',')}] of ${best.all.length} (${best.all.map(c => c.score).join('/')}) shape=${best.shape ? JSON.stringify(best.shape) : '-'}`);
+        raw = best.text;
+      }
+      rememberReply(repeatScope, raw);
       return shapeWithSeed(raw, isNovel ? 1900 : 1800, `${msg.id}:${msg.author.id}`, !interjecting, knobs?.caseMode ?? null);
     } catch (e) {
       console.error('OLLAMA ERR:', e);

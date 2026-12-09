@@ -28,6 +28,7 @@ function stripSelfIntro(text) {
   return text
     .replace(/^greenbot\s+here[,.\s]*/i, '')
     .replace(/^greenbot[:\s]+/i, '')
+    .replace(/^g:\s*/i, '')   // few-shot "G:" label leaking (~1 % of replies in the 11-25→12-09 log)
     .trim();
 }
 
