@@ -22,10 +22,11 @@ const WHO = [
 // persona.js). The opener is what kills the "X is ..." template; the hint says where to take it.
 export const SHAPES = [
   (r) => ({ hint: 'turn it back on them: accuse THEM of something oddly specific', pre: pickOne(['you', 'your', 'says the guy who'], r) }),
-  (r) => { const y = 1931 + Math.floor(r() * 70); return { hint: `one fake fact about it involving ${pickOne(WHO, r)} and the year ${y}`, pre: `in ${y},` }; },
+  // Was always "in 19xx," — first live hour after v2.3.0: 5 of 7 replies had a year (x0xt: "very obsessed with numbers").
+  (r) => { const who = pickOne(WHO, r); return { hint: `one fake fact about it involving ${who}`, pre: pickOne([who, 'fun fact:', 'that was'], r) }; },
   (r) => ({ hint: 'give them a short deadpan instruction', pre: pickOne(['go', 'check', "don't", 'stop', 'look'], r) }),
-  (r) => ({ hint: 'act like you already knew, and say exactly how', pre: pickOne(['i knew', 'i saw', 'i told'], r) }),
-  (r) => ({ hint: 'give a weirdly exact number about it', pre: pickOne(['exactly', "that's", 'about'], r) }),
+  (r) => ({ hint: 'act like you already knew, and say how', pre: pickOne(['i knew', 'i saw', 'i told'], r) }),
+  (r) => ({ hint: 'give a weirdly exact number about it', pre: pickOne(["that's", 'about', 'only'], r) }),
   (r) => ({ hint: `blame ${pickOne(WHO, r)} for it, with one specific detail`, pre: pickOne(['blame', 'ask', 'that was'], r) }),
 ];
 
@@ -57,11 +58,16 @@ const stem = w => w.slice(0, 5);
 // Recent replies per guild/channel scope, so the scorer can punish saying the same things again.
 const RECENT_MAX = 60;
 const recent = new Map();
+const recentNumbers = new Map(); // scope -> [bool] of the last few replies: did it have a number?
 export function rememberReply(scope, text) {
   const arr = recent.get(scope) ?? [];
   arr.push(new Set([...contentWords(text).map(stem), ...(String(text).match(/\b\d{2,4}\b/g) || [])]));
   if (arr.length > RECENT_MAX) arr.shift();
   recent.set(scope, arr);
+  const nums = recentNumbers.get(scope) ?? [];
+  nums.push(/\d/.test(String(text)));
+  if (nums.length > 6) nums.shift();
+  recentNumbers.set(scope, nums);
 }
 function recentCounts(scope) {
   const counts = new Map();
@@ -106,7 +112,12 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
   if (/\n/.test(t)) { s -= 1; why.push('multiline'); }
 
   // Specific beats vague.
-  if (/\d/.test(t)) { s += 1; why.push('number'); }
+  // A number is a good punchline once in a while, not every reply: bonus only if none of his last 3 replies had one,
+  // otherwise a penalty that grows with how many recent ones did.
+  if (/\d/.test(t)) {
+    const last = scope ? (recentNumbers.get(scope) ?? []).slice(-3).filter(Boolean).length : 0;
+    if (!last) { s += 0.75; why.push('number'); } else { s -= 0.75 * last; why.push(`numbers${last}`); }
+  }
   const proper = (t.match(/(?:^|[^.!?]\s)([A-Z][a-z]{2,})/g) || []).length; // capitalized mid-sentence word in raw output
   if (proper) { s += Math.min(1, 0.5 * proper); why.push(`proper${proper}`); }
   if (/\b(FBI|CIA|NSA|ATF|FDA|EPA|DMV|IRS|USPS|FEMA|NASA|DOT|FCC|OSHA|county|municipal|department|bureau|inc\b|llc\b)/i.test(t)) { s += 0.5; why.push('agency'); }

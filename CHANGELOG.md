@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.3.1 — 2026-12-09
+
+Fixed
+- **Too many numbers.** First hour of v2.3.0: 5 of 7 replies had a year. The fake-fact draft always opened "in 19xx,",
+  the "say exactly how you knew" hint invited dates, and the scorer rewarded any number. Now a number earns a bonus
+  only if none of his last 3 replies had one (penalty otherwise), the fake-fact draft opens with the company or
+  "fun fact:", and the garble-prone "exactly" opener is gone. Live-model check: 3 of 13 replies with a number, spaced.
+
 ## v2.3.0 — 2026-12-09
 
 **Less formula, more GREENBOT.** A log review of 552 replies found 81 % opened with the same template ("X is/means a
