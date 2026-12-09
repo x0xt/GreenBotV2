@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 
 const file = path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'learn.json');
+if (!fs.existsSync(file)) { console.log(`nothing learned yet (${file} not written — it appears within a minute of the first message)`); process.exit(0); }
 const s = JSON.parse(fs.readFileSync(file, 'utf8'));
 const g = s.knobs.global;
 
