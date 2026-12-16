@@ -1,7 +1,7 @@
 // Context the model never had before 2026-12-09: what a reply points at, and what the room was just saying.
 // Text only — no extra vision cost. Sized for CPU prefill on bot-01 (~100 tokens ≈ 1 s).
 
-export const ROOM_MAX_MESSAGES = 12;
+export const ROOM_MAX_MESSAGES = 10;
 export const ROOM_WINDOW_MS = 15 * 60 * 1000;
 const ROOM_LINE_CHARS = 200;
 const REPLY_TARGET_CHARS = 300;
@@ -51,7 +51,8 @@ export function buildRoomContext(msg, max = ROOM_MAX_MESSAGES) {
     .slice(-max)
     .map(lineFor)
     .filter(Boolean);
-  return lines.length ? `[recent chat in the channel]\n${lines.join('\n')}` : '';
+  // v2.4.0: labelled as background — with 'recent chat' alone he sometimes answered a line nobody said to him.
+  return lines.length ? `[background chatter in the channel, oldest first — not said to you, just what the room is talking about]\n${lines.join('\n')}` : '';
 }
 
 // The message `msg` replies to: who said it, what it said, and its image if it had one.
@@ -70,3 +71,17 @@ export async function getReplyTarget(msg, botId) {
   return { note, attachment: img || null };
 }
 
+
+// The same recent human lines as buildRoomContext, as data: [{ authorId, name, text }], oldest first. Used to give a
+// butt-in something to aim at when the post itself has no words ("a link", ",", "👀") — v2.4.0.
+export function roomLines(msg, max = ROOM_MAX_MESSAGES) {
+  const cache = msg.channel?.messages?.cache;
+  if (!cache) return [];
+  const cutoff = msg.createdTimestamp - ROOM_WINDOW_MS;
+  return [...cache.values()]
+    .filter(m => m.id !== msg.id && !m.author?.bot && m.createdTimestamp >= cutoff && m.createdTimestamp <= msg.createdTimestamp)
+    .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+    .slice(-max)
+    .map(m => ({ m, authorId: m.author?.id, name: nameOf(m), text: scrubText(m.content).replace(/\s+/g, ' ').slice(0, ROOM_LINE_CHARS) }))
+    .filter(l => l.text);
+}

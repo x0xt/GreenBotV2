@@ -1,5 +1,35 @@
 # Changelog
 
+## v2.4.0 — 2026-12-15
+
+**Gemini brain, roasts that land, conversations.**
+
+Added
+- **Gemini backend** (`GREENBOT_LLM=gemini`, `src/features/ai/geminiClient.js`): Gemini 3.5 Flash-Lite by default, native
+  API with safetySettings OFF, thinking `low`. Any failure (error, timeout, empty/blocked) falls back to the local model
+  for that draft. Own persona (`personaGemini.js`): x0xt's XML prompt, tuned on 24 real prompts — slang 19→3/22, fake
+  year 17→~2/22, "county water board" 18→1/22, 24→15 words. ~0.6 s per call vs ~6 s local.
+- **Roast butt-ins** (`interject.js`): about 2/3 of v2.3.1 butt-ins had nothing to do with the post. Each one now picks a
+  target first — the post, else what that person said earlier, else the latest meaty line in the room (and replies to
+  that message) — and roast-shaped drafts aim at the person. Nothing to aim at (bare emoji, "a link" with no preview) →
+  he stays quiet. Scorer: butt-ins that echo none of the target lose 2.5; agency/proper-noun bonuses off for them.
+- **Ruthless** turns (learn knob `bite`, 15 % to start; 12 % fixed with learn off): drops the act and roasts the person;
+  on Gemini also sees their profile picture (custom avatars only). No slurs, nothing about protected traits.
+- **Conversations:** history 4 → 8 exchanges per channel, each line tagged with the speaker; butt-ins remembered; if he
+  answered you in the last 5 min there's no random ghost / "k." and he's told to keep the bit going.
+- **Background:** last 10 human messages (15 min) for replies and butt-ins, labelled as chatter not said to him.
+- learn report shows the odds he actually picks now next to the starting odds.
+
+Fixed
+- learn topic words: slurs, filler ("nice", "caption") and keyboard mash were becoming topics, so the hint told the
+  model "they always talk about <slur>". Filtered when counting and when reading (no migration); a word counts once per
+  message.
+- learn scoring: a reply that only tells him off ("stfu", "nobody asked") is a miss, not a hit.
+- Scorer: a draft that mostly repeats one recent line loses 5 (Gemini reused one roast 3× in 10).
+
+Removed
+- learn knob **heat** (temperature): 195 scored replies, arms within 3 points — noise.
+
 ## v2.3.1 — 2026-12-09
 
 Fixed

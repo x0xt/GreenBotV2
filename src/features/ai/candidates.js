@@ -30,6 +30,18 @@ export const SHAPES = [
   (r) => ({ hint: `blame ${pickOne(WHO, r)} for it, with one specific detail`, pre: pickOne(['blame', 'ask', 'that was'], r) }),
 ];
 
+// Butt-ins (v2.4.0). Log review of the v2.3.1 interjects: ~2/3 were random ("hostess counted the pennies for the
+// lightning", "go measure the moisture content") — the fake-fact / blame-an-agency shapes pull a random org in, and a
+// post with no words gave him nothing to aim at. These all point at the PERSON and what they said; the voice
+// (deadpan, paranoid, caps, slurs) stays in the persona.
+export const ROAST_SHAPES = [
+  (r) => ({ hint: 'roast them for exactly that, one oddly specific jab', pre: pickOne(['you', 'imagine', 'bro'], r) }),
+  (r) => ({ hint: 'accuse THEM of something oddly specific that follows from what they said', pre: pickOne(['you', 'your', 'says the guy who'], r) }),
+  (r) => ({ hint: 'act like you already knew this about them, and say what else you know', pre: pickOne(['i knew', 'of course you', 'called it'], r) }),
+  (r) => ({ hint: 'tell them, deadpan, what they should do about it', pre: pickOne(['go', 'stop', "don't"], r) }),
+  (r) => ({ hint: 'take what they said to one paranoid conclusion about them', pre: pickOne(['so you', 'that explains why you', 'this is why you'], r) }),
+];
+
 const STOP = new Set(('the a an and or but if then so to of in on at for with from by is are was were be been am i you he she it we ' +
   'they me him her us them my your his its our their this that these those what which who whom how why when where ' +
   'do does did done not no yes just like lol lmao rn u ur im its dont cant wont gonna wanna got get have has had ' +
@@ -59,7 +71,13 @@ const stem = w => w.slice(0, 5);
 const RECENT_MAX = 60;
 const recent = new Map();
 const recentNumbers = new Map(); // scope -> [bool] of the last few replies: did it have a number?
+const recentText = new Map();    // scope -> last few replies verbatim, so Gemini can be told not to repeat itself (v2.4.0)
+export function recentLines(scope, n = 5) { return (recentText.get(scope) ?? []).slice(-n); }
 export function rememberReply(scope, text) {
+  const tx = recentText.get(scope) ?? [];
+  tx.push(String(text).slice(0, 160));
+  if (tx.length > 8) tx.shift();
+  recentText.set(scope, tx);
   const arr = recent.get(scope) ?? [];
   arr.push(new Set([...contentWords(text).map(stem), ...(String(text).match(/\b\d{2,4}\b/g) || [])]));
   if (arr.length > RECENT_MAX) arr.shift();
@@ -76,7 +94,9 @@ function recentCounts(scope) {
 }
 
 // Higher = more greenbot. Returns { score, why } — `why` is for the journal and tests.
-export function scoreReply(text, { userText = '', scope = null, hasImage = false, shape = null } = {}) {
+// interject: a butt-in. It has to be visibly about what was said (or the room line it aims at), so a reply that echoes
+// none of it is punished harder, and the "specific" bonuses (proper nouns, agencies) — which rewarded random orgs — are off.
+export function scoreReply(text, { userText = '', scope = null, hasImage = false, shape = null, interject = false } = {}) {
   const t = String(text || '').trim();
   const why = [];
   let s = 0;
@@ -98,6 +118,7 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
   const echoed = theirs.size ? [...new Set(mine)].filter(w => theirs.has(w)).length : 0;
   if (echoed) { s += Math.min(2.5, 1.5 + 0.5 * (echoed - 1)); why.push(`echo${echoed}`); }
   // A non sequitur, however specific, is not reacting to what was said (they did say something with content).
+  else if (interject && theirs.size) { s -= 2.5; why.push('random'); }
   else if (theirs.size && !/\b(you|your|you're|ur)\b/i.test(t)) { s -= 1; why.push('ignored'); }
   // …but parroting the whole message back is not a joke.
   const norm = x => x.toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
@@ -119,11 +140,11 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
     if (!last) { s += 0.75; why.push('number'); } else { s -= 0.75 * last; why.push(`numbers${last}`); }
   }
   const proper = (t.match(/(?:^|[^.!?]\s)([A-Z][a-z]{2,})/g) || []).length; // capitalized mid-sentence word in raw output
-  if (proper) { s += Math.min(1, 0.5 * proper); why.push(`proper${proper}`); }
-  if (/\b(FBI|CIA|NSA|ATF|FDA|EPA|DMV|IRS|USPS|FEMA|NASA|DOT|FCC|OSHA|county|municipal|department|bureau|inc\b|llc\b)/i.test(t)) { s += 0.5; why.push('agency'); }
+  if (proper && !interject) { s += Math.min(1, 0.5 * proper); why.push(`proper${proper}`); }
+  if (!interject && /\b(FBI|CIA|NSA|ATF|FDA|EPA|DMV|IRS|USPS|FEMA|NASA|DOT|FCC|OSHA|county|municipal|department|bureau|inc\b|llc\b)/i.test(t)) { s += 0.5; why.push('agency'); }
 
   // Turned back on them.
-  if (/\b(you|your|you're|youre|ur)\b/i.test(t)) { s += 1; why.push('you'); }
+  if (/\b(you|your|you're|youre|ur)\b/i.test(t)) { s += interject ? 1.5 : 1; why.push('you'); }
 
   // Saying what he said last time. Counts how often each stem appeared in the last ~60 replies.
   if (scope) {
@@ -134,14 +155,24 @@ export function scoreReply(text, { userText = '', scope = null, hasImage = false
     if (rep) { const p = Math.min(4, 0.3 * rep); s -= p; why.push(`rep${rep}`); }
   }
 
+  // Reusing one recent line almost whole (v2.4.0: Gemini found "you couldn't keep a Tamagotchi alive past day three" and
+  // used it 3 times in 10 replies). The per-word penalty above was too soft to stop it.
+  if (scope) {
+    const ms = new Set(mine);
+    for (const prev of recentText.get(scope) ?? []) {
+      const ps = new Set(contentWords(prev).map(stem));
+      const shared = [...ms].filter(w => ps.has(w)).length;
+      if (ms.size >= 4 && shared / ms.size > 0.5) { s -= 5; why.push('rerun'); break; }
+    }
+  }
   if (hasImage && /\b(i don'?t see|can'?t see|no image|no picture|there (is|are) no (pictures?|images?))\b/i.test(t)) { s -= 5; why.push('blind'); }
 
   return { score: +s.toFixed(2), why };
 }
 
 // Pick shapes for n candidates: first is null (the model's own pick: no hint, no opener), the rest distinct.
-export function pickShapes(n, rand = Math.random) {
-  const pool = [...SHAPES];
+export function pickShapes(n, rand = Math.random, shapes = SHAPES) {
+  const pool = [...shapes];
   const out = [null];
   while (out.length < n && pool.length) out.push(pool.splice(Math.floor(rand() * pool.length), 1)[0](rand));
   return out;
@@ -150,8 +181,8 @@ export function pickShapes(n, rand = Math.random) {
 // Generate up to n candidates with gen(shape) (shape = null or { hint, pre }) and return the best { text, score, why, shape, all }.
 // Sequential on purpose: Ollama on bot-01 runs one request at a time, and the cached prefix makes 2..n cheap.
 // Stops early once a candidate is clearly good, so the common case costs fewer calls.
-export async function bestOf(n, gen, ctx, { goodEnough = 2.5 } = {}) {
-  const shapes = pickShapes(n);
+export async function bestOf(n, gen, ctx, { goodEnough = 2.5, shapes: pool = SHAPES } = {}) {
+  const shapes = pickShapes(n, Math.random, pool);
   const all = [];
   let lastErr = null;
   for (const shape of shapes) {

@@ -14,6 +14,7 @@ import { getRandomImage } from '../features/media/imagePool.js';
 
 import { MYSTIQUE_EVASIVE_LINES } from '../shared/constants.js';
 import * as learn from '../features/learn/index.js';
+import { getDepth } from '../features/ai/depthTracker.js';
 
 
 
@@ -80,7 +81,8 @@ export async function execute(msg) {
     if (repliedTo && !mentioned && !inDM && /^[a-z]{1,2}[.!]\w/i.test(raw)) return;
 
     // direct reply but not a mention/DM — 10% chance to just ghost them
-    if (repliedTo && !mentioned && !inDM && Math.random() < 0.10) {
+    // …but never someone he is mid-conversation with (answered in the last 5 min) — v2.4.0
+    if (repliedTo && !mentioned && !inDM && getDepth(msg.author.id) === 0 && Math.random() < 0.10) {
       logChat(msg.guild?.id ?? null, msg.author.id, msg.author.username, raw, '(ghosted on purpose)', { channelId: msg.channel.id, type: 'ghost' }).catch(() => {});
       return;
     }

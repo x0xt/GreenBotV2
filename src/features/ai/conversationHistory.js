@@ -1,7 +1,7 @@
 // Per-channel short-term conversation history for multi-turn context.
 // Keyed by channel ID. Expires after 30min of inactivity.
 
-const MAX_MESSAGES = 8; // 4 back-and-forths
+const MAX_MESSAGES = 16; // 8 back-and-forths (v2.4.0, was 4: a back-and-forth fell out of memory by the 5th line)
 const EXPIRY_MS = 30 * 60 * 1000;
 
 const store = new Map();

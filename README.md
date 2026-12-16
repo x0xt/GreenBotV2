@@ -1,8 +1,9 @@
 # GreenBotV2
 
 A Discord bot built to **not** help you. GreenBot is a paranoid, deadpan shitposter from The Green Web: it reacts to
-exactly what you said, then twists it into a conspiracy about the post office, fluoride or the water table. It runs
-entirely on local hardware: a small open model on CPU, no cloud AI APIs.
+exactly what you said, then twists it into a conspiracy about the post office, fluoride or the water table. Since v2.4.0
+it can run on **Gemini** (`GREENBOT_LLM=gemini`, Flash-Lite by default) with a small local model on CPU as automatic
+fallback; without that setting it runs entirely on local hardware, no cloud AI APIs.
 
 > **Warning:** the persona swears, uses slurs and says intentionally hurtful things. Its model is an *abliterated*
 > (refusal-removed) build on purpose. Nothing it says is moderated. Deploy it knowing what it is.
@@ -14,6 +15,8 @@ entirely on local hardware: a small open model on CPU, no cloud AI APIs.
 | When | What happens |
 |---|---|
 | @mentioned, replied to, or DMed | Replies through the local model. A plain reply (no @) is ignored 10 % of the time, on purpose. |
+| He answered you in the last 5 min | You're mid-conversation: no random ghosting or "k.", and he keeps the bit going instead of starting over. He remembers the last 8 exchanges per channel, labelled by who said what. |
+| Ruthless turn (~15 %, learned per person) | He drops the conspiracy act and roasts you personally; on Gemini he also looks at your profile picture. No slurs, nothing about race, religion, sexuality or disability. |
 | Anyone posts text | 2 % chance he butts in (1 % outside the main channel), at most once per 20 min per channel. |
 | Anyone posts media | 5 % chance he interjects about it (half outside the main channel), 30-min cooldown. Separately, a small chance he answers with a random image from his pool. |
 | Someone spams | He mirrors their spam back at them instead of calling the model. |
@@ -67,16 +70,18 @@ PICK: 2.5 [number,proper1,you] of 2 (2.5/0.5) shape="one fake fact about it invo
 GreenBot learns **per person what lands**, without putting any memory into the prompt. The idea is that the body
 remembers, not the brain: a 2B model can't handle piles of remembered text, so the code adjusts the odds instead.
 
-- Every model reply has four knobs: **case** (lower/upper), **length** (shorter/normal/longer), **heat** (tamer/normal/
-  wilder) and **hook** (none / obsession / their topic).
+- Every model reply has four knobs: **case** (lower/upper), **length** (shorter/normal/longer), **hook** (none /
+  obsession / their topic) and **bite** (normal / ruthless). (A **heat** knob — temperature — was dropped in v2.4.0: after
+  195 scored replies its arms were within 3 points of each other.)
 - 10 minutes later the reply is scored. It's a **hit** if any human reacted to it or replied to it, or the person he
-  answered laughed (lol, lmao, 💀, 😭…) within 3 minutes. Otherwise it's a miss.
+  answered laughed (lol, lmao, 💀, 😭…) within 3 minutes. Otherwise it's a miss. A reply that only tells him off
+  ("stfu", "nobody asked") makes it a miss whatever else happened.
 - Hits and tries are kept per person and server-wide. Picks start at the old fixed odds and lean toward what has worked
   for that person. A newcomer borrows the server's record until they have about 8 scored replies of their own. Losing
   options still come up sometimes, so he keeps trying things.
 - **Their topic:** once someone has said 200+ words, the words they use far more than everyone else become a hook, e.g.
   `[they always talk about "valorant" — tie it to that]`. Only word *counts* are kept (top 200 per person), never
-  sentences.
+  sentences. Each word counts once per message; slurs, filler and keyboard mash ("ooooo", "hahaha") are never topics.
 
 It's a self-contained folder: the rest of the bot imports only `learn/index.js`, from three call sites. **Off switches:**
 create `$DATA_DIR/learn.off` (takes effect within 10 s, no restart), or set `LEARN_ENABLED=0`. Five errors in a row inside
@@ -117,7 +122,10 @@ to `data/filter.db` and reported to a configured channel. A moondream2 gore chec
 
 ## What it stores
 
-Everything stays on the host; nothing is sent anywhere except Discord and the local Ollama.
+Everything below stays on the host. **With `GREENBOT_LLM=gemini`**, what the model reads each turn goes to Google's
+Gemini API: the message, the last ~10 human messages in the channel (15 min), recent conversation history, any image,
+and on ruthless turns the person's profile picture. Use a **paid-tier** key: Google does not use paid-tier prompts for
+training. Without it, nothing is sent anywhere except Discord and the local Ollama.
 
 | What | Where | Contents |
 |---|---|---|
@@ -173,6 +181,10 @@ Modelfile, `ollama stop greenbot` before recreating it, or the old pinned copy k
 | `DATA_DIR` | no | Default `./data`. |
 | `SUMMON_COOLDOWN_MS`, `REPLY_TO_MEDIA_PROB`, `REPLY_TO_MEDIA_COOLDOWN_MS` | no | Tuning for unprompted replies. |
 | `LEARN_ENABLED` | no | `0` turns learning off. |
+| `GREENBOT_LLM` | no | `gemini` = Gemini first, local Ollama as fallback for any failed call. Unset = local only. |
+| `GEMINI_API_KEY` | with gemini | Paid-tier key (see *What it stores*). |
+| `GEMINI_MODEL` | no | Default `gemini-3.5-flash-lite`. |
+| `GEMINI_THINKING_LEVEL` | no | Default `low`. Thinking counts against the output cap, which is set to 1024 for that reason. |
 | `GREENBOT_BEST_OF` | no | Drafts per reply, default `3`. `1` = one chat call with the Modelfile persona, exactly as before v2.3.0. |
 | `ABOUT_FAQ_*`, `ABOUT_SERVER_ID` | no | The "what is this server about" auto-reply. |
 
@@ -223,6 +235,12 @@ llama3.2 3b → dolphin3:8b → qwen3.5-abliterated 9b → gemma4 e4b on a GPU �
 (current). Bigger models lost blind taste tests to e2b. deepseek-r1 (thinking eats the token budget), dolphin3-abliterated
 and qwen3-abliterated 8b were tested and rejected. With Gemma 4, `think: false` is mandatory: thinking is on by default
 and eats the whole budget.
+
+**v2.4.0: Gemini 3.5 Flash-Lite**, with the local e2b as fallback. Tested on 24 real log prompts against the live
+replies: on-topic far more often, ~0.6 s instead of ~6 s, 0 safety blocks with safetySettings OFF. Its persona
+(`src/features/ai/personaGemini.js`) is x0xt's XML prompt, tuned: his first version put a year + county office + slang
+word in ~20/24 replies. Gemini 4 Hydrogen was tried: slower (~2.5 s), ignores temperature, and its thinking overran a
+350-token cap. Repetition penalties are rejected by Flash-Lite (400).
 
 ## License
 

@@ -18,6 +18,8 @@ export const OFF_FLAG = path.join(LEARN_DIR, 'learn.off');
 export const SETTLE_MS = 10 * 60 * 1000;
 // A laugh from the person he answered counts only this soon after his reply.
 export const LAUGH_WINDOW_MS = 3 * 60 * 1000;
+// A reply to him that is just telling him off is not a hit (v2.4.0). Before this, "stfu" counted the same as a laugh.
+export const DISMISS_RE = /^\W*(stfu|shut ?up|shut the fuck up|nobody asked|no one asked|who asked|bad bot|kys|go away|fuck off|stop|no|nah|ok+|k+|what|wtf|huh|\?+|cringe|unfunny|not funny|ratio|L)(\s+(greenbot|bot|bro|dude|man))?\W*$/i;
 export const LAUGH_RE = /\b(lmao+|lmfao+|lol+|haha+|ha ha|kek|dead|im dead|i'm dead|bro+)\b|💀|😭|😂|🤣/i;
 
 // How much the person's own record counts against the server-wide one (pseudo-replies of server average).

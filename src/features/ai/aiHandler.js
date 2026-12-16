@@ -18,7 +18,10 @@ import { prepareAttachment } from '../vision/imageDescriber.js';
 import { scrubText, buildRoomContext, getReplyTarget } from './channelContext.js';
 import { pickObsession } from './obsessions.js';
 import * as learn from '../learn/index.js';
-import { bestOf, rememberReply } from './candidates.js';
+import { bestOf, rememberReply, ROAST_SHAPES, SHAPES } from './candidates.js';
+import { pickTarget, interjectPrompt } from './interject.js';
+import { geminiEnabled, geminiChat } from './geminiClient.js';
+import { GEMINI_SYSTEM } from './personaGemini.js';
 
 // Candidates per reply (best-of-N, 2026-12-09). 1 = exactly the old single call.
 const BEST_OF = Math.max(1, Number(process.env.GREENBOT_BEST_OF ?? 3) || 1);
@@ -144,17 +147,38 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
 
   // What the model actually reads this turn: the room, what's being replied to, then the message.
   // Only userMessage goes into conversation history — the room block is rebuilt fresh every time.
-  const room = buildRoomContext(msg, interjecting ? 6 : undefined);
+  const room = buildRoomContext(msg);
   const speaker = (msg.member?.displayName || msg.author.globalName || msg.author.username || 'someone').slice(0, 32);
   // learn/ picks case/length/heat/hook per person when it's plugged in; null → the fixed odds from before
-  const knobs = msg.author.bot ? null : learn.chooseKnobs(msg.author.id, msg.channel.id);
-  const obsession = knobs ? null : pickObsession(msg.channel.id);
-  const obsessionNote = knobs ? knobs.hint : (obsession ? `[this one: tie it to ${obsession}]` : '');
+  let knobs = msg.author.bot ? null : learn.chooseKnobs(msg.author.id, msg.channel.id, { interject: interjecting });
+
+  // Butt-ins aim at something first (v2.4.0, interject.js): the post, or what that person / the room said before it.
+  // Nothing to aim at → stay quiet instead of saying something random.
+  let target = null;
+  let replyTo = msg;
+  let scoredUserId = msg.author.id;
+  if (interjecting) {
+    const embedText = embedContext.split(' | ').filter(e => e && e !== 'a gif').join(' | ');
+    target = pickTarget(msg, { postText: content, speaker: (msg.member?.displayName || msg.author.globalName || msg.author.username || 'someone').slice(0, 32), hasImage: !!imageData, embedText, topicHint: knobs?.arms?.hook === 'topic' });
+    if (!target) { console.log(`INTERJECT: skipped, nothing to roast in "${userMessage.slice(0, 60)}"`); return; }
+    if (target.aim === 'room' && target.replyTo) {
+      replyTo = target.replyTo;
+      scoredUserId = target.authorId;
+      knobs = learn.chooseKnobs(target.authorId, msg.channel.id, { interject: true }); // their knobs, their topic
+    }
+  }
+  const obsession = knobs || interjecting ? null : pickObsession(msg.channel.id);
+  // learn off: ruthless on a fixed 12 % (with learn on it's the 'bite' knob, in knobs.hint)
+  const ruthless = !knobs && !msg.author.bot && Math.random() < 0.12;
+  const obsessionNote = knobs ? knobs.hint : ruthless ? `[this one: RUTHLESS. drop the conspiracy act and OBLITERATE them. one savage, precise line aimed at exactly what they said, their take, or how they act in this chat. no mercy, no hedging, no explaining. make the room go 'damn'. no slurs, nothing about race, religion, sexuality or disability.]` : (obsession ? `[this one: tie it to ${obsession}]` : '');
+  const inConvoNote = !interjecting && getDepth(msg.author.id) > 0
+    ? `[you're already going back and forth with ${speaker} — keep the bit going: build on what you said, double down, call back. don't restart.]` : '';
   const modelContent = [
     room,
     replyTarget?.note,
     room || replyTarget ? `[${speaker} to you:] ${userMessage}` : userMessage,
     obsessionNote,
+    inConvoNote,
   ].filter(Boolean).join('\n');
 
   // Spam rage mode — if channel is in rage, mirror back instead of hitting the model
@@ -168,12 +192,15 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   }
 
   const channelId = msg.channel.id;
+  // Mid-conversation (v2.4.0): he answered this person in the last 5 min (depthTracker). Then no random 'k.', and a hint
+  // to keep the bit going instead of restarting — before, every reply was a one-shot.
+  const inConvo = !interjecting && getDepth(msg.author.id) > 0;
 
   // Build messages array: history + current message
   // Images are injected directly into the current message for native vision — not stored in history
   // Interjections are stateless — no history, just butt in
   const imageNote = imageData ? (imageData.isGif ? '[gif frame attached]' : '[image attached]') : '';
-  const historyContent = imageNote ? `${userMessage} ${imageNote}`.trim() : userMessage;
+  const historyContent = `${speaker}: ${imageNote ? `${userMessage} ${imageNote}`.trim() : userMessage}`;
 
   const currentUserMsg = imageData
     ? { role: 'user', content: modelContent, images: [imageData.base64] }
@@ -181,7 +208,7 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
 
   // Interjections are stateless. Until 2026-12-09 they never got the image even though it was fetched and shrunk —
   // most interjections fire on media, so he reacted to pictures blind ("i don't see the image. the context is mine.").
-  const interjectContent = `[you're lurking. someone just posted this in the server. if you have something sharp and specifically funny about this exact post, say it in one line. make it contextual, not random.]\n${room ? room + '\n' : ''}${replyTarget?.note ? replyTarget.note + '\n' : ''}${room ? '[the post:] ' : ''}"${userMessage}"${obsessionNote ? '\n' + obsessionNote : ''}`;
+  const interjectContent = interjecting ? interjectPrompt(target, { room, replyNote: replyTarget?.note, userMessage, hint: obsessionNote }) : '';
   const messages = interjecting
     ? [imageData ? { role: 'user', content: interjectContent, images: [imageData.base64] } : { role: 'user', content: interjectContent }]
     : [
@@ -194,22 +221,45 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
     : messages;
   // One best-of-N draft. Text: raw mode with persona.js and the shape's opener prefilled. Images: chat API (raw mode
   // can't carry the image), same persona as a system message, hint only.
-  const draft = async (shape, depth, callOpts) => {
+  const localDraft = async (shape, depth, callOpts) => {
     if (imageData) return ollamaChat([{ role: 'system', content: SYSTEM }, ...withShape(shape)], depth, callOpts);
     const pre = shape?.pre ?? '';
     const out = await ollamaRaw(renderRaw(withShape(shape), pre), RAW_STOP, depth, callOpts);
     const text = pre ? pre + (/^[\s,.!?']/.test(out) ? '' : ' ') + out : out;
     return trimToSentence(text.replace(/<\/?think>/gi, '').trim().slice(0, 1900)) || '…';
   };
+  // GREENBOT_LLM=gemini (v2.4.0): same messages and shape hint, x0xt's Gemini persona, no prefilled opener (no raw mode
+  // there). Any Gemini failure — error, timeout, blocked or empty — falls back to the local model for that draft.
+  const draft = async (shape, depth, callOpts) => {
+    if (geminiEnabled()) {
+      try {
+        // Not done: listing his last lines with "say something different" made Flash-Lite COPY them (3 repeats in 10 vs 0
+        // without, 2026-12-15). Repeats are the scorer's job ('rerun' in candidates.js).
+        const msgs = withShape(shape);
+        // Ruthless turns see the person's profile picture (x0xt: "you shud get their profile photo lmfao").
+        if (avatar) msgs[msgs.length - 1] = { ...msgs[msgs.length - 1], content: `${msgs[msgs.length - 1].content}\n[their profile picture is attached. if there's something in it worth roasting, use it.]`, images: [...(msgs[msgs.length - 1].images ?? []), avatar] };
+        const out = await geminiChat(msgs, { system: GEMINI_SYSTEM, temperature: 1.0 + (callOpts.tempOffset ?? 0), maxTokens: Math.round(110 * (callOpts.budgetScale ?? 1)), tag: callOpts.tag });
+        return trimToSentence(out.replace(/^["']|["']$/g, '').trim().slice(0, 1900)) || '…';
+      } catch (e) { console.error(`GEMINI ERR (falling back to local): ${e?.message || e}`); }
+    }
+    return localDraft(shape, depth, callOpts);
+  };
   const repeatScope = msg.guild?.id ?? channelId;
+  // Profile picture of whoever is being roasted, ruthless turns + Gemini only (the local model is too slow for 2 images).
+  // Default Discord avatars (no custom picture) are skipped — nothing to roast.
+  const isRuthless = ruthless || knobs?.arms?.bite === 'ruthless';
+  const victim = replyTo.member ?? replyTo.author;
+  const avatarUrl = isRuthless && geminiEnabled() && !replyTo.author?.bot ? victim?.displayAvatarURL?.({ extension: 'png', size: 256, forceStatic: true }) : null;
+  const avatar = avatarUrl && !/\/embed\/avatars\//.test(avatarUrl)
+    ? (await prepareAttachment({ url: avatarUrl, name: 'avatar.png' }).catch(() => null))?.base64 ?? null : null;
 
   // 4% chance to just not be bothered — fires before hitting the model
   const DISMISSALS = ['k.', 'lol', 'ok', 'cool', 'k', 'whatever', 'yeah', 'no', 'lmao', 'sure'];
-  if (!interjecting && Math.random() < 0.04) {
+  if (!interjecting && !inConvo && Math.random() < 0.04) {
     const dismissal = DISMISSALS[Math.floor(Math.random() * DISMISSALS.length)];
     await msg.reply({ content: dismissal, allowedMentions: { parse: [], repliedUser: false } }).catch(() => {});
     if (!msg.author.bot) logChat(msg.guild?.id ?? null, msg.author.id, msg.author.username, userMessage, dismissal, { channelId: msg.channel.id, type: 'dismissal' });
-    pushHistory(channelId, 'user', userMessage);
+    pushHistory(channelId, 'user', `${speaker}: ${userMessage}`);
     pushHistory(channelId, 'assistant', dismissal);
     incrementDepth(msg.author.id);
     return;
@@ -226,15 +276,16 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   // Run through scheduler/backpressure and call the model
   const reply = await schedule(msg.author.id, async () => {
     try {
-      const tag = `${interjecting ? 'interject' : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}${knobs ? ` ${knobs.tag}` : ''}`;
+      const tag = `${interjecting ? `interject aim=${target.aim}` : 'targeted'}${room ? ' room' : ''}${replyTarget ? ' reply' : ''}${obsession ? ` obs=${obsession}` : ''}${knobs ? ` ${knobs.tag}` : ''}${ruthless ? ' ruthless' : ''}`;
       const depth = getDepth(msg.author.id);
       const callOpts = { hasImage: !!imageData, tag, budgetScale: knobs?.budgetScale ?? 1, tempOffset: knobs?.tempOffset ?? 0 };
       let raw;
       if (isNovel) raw = await ollamaNovel(messages);
-      else if (BEST_OF <= 1) raw = await ollamaChat(messages, depth, callOpts);
+      else if (BEST_OF <= 1) raw = geminiEnabled() ? await draft(null, depth, callOpts) : await ollamaChat(messages, depth, callOpts);
       else {
         const best = await bestOf(BEST_OF, (shape) => draft(shape, depth, callOpts),
-          { userText: userMessage, scope: repeatScope, hasImage: !!imageData });
+          { userText: interjecting ? target.aimText : userMessage, scope: repeatScope, hasImage: !!imageData, interject: interjecting },
+          { shapes: interjecting || ruthless || knobs?.arms?.bite === 'ruthless' ? ROAST_SHAPES : SHAPES });
         console.log(`PICK: ${best.score} [${best.why.join(',')}] of ${best.all.length} (${best.all.map(c => c.score).join('/')}) shape=${best.shape ? JSON.stringify(best.shape.hint) + ' pre=' + JSON.stringify(best.shape.pre) : '-'}`);
         raw = best.text;
       }
@@ -262,11 +313,10 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   const cleanReply = stripped.replace(/[^a-zA-Z0-9]/g, '').length < 3 ? DISMISSALS[Math.floor(Math.random() * DISMISSALS.length)] : stripped;
 
   // Push to conversation history and increment depth
-  if (!interjecting) {
-    pushHistory(channelId, 'user', historyContent);
-    pushHistory(channelId, 'assistant', cleanReply);
-    incrementDepth(msg.author.id);
-  }
+  // Butt-ins go into history too (v2.4.0): if someone answers one, he remembers what he said.
+  pushHistory(channelId, 'user', interjecting && target?.aim === 'room' ? `${target.targetName}: ${target.target}` : historyContent);
+  pushHistory(channelId, 'assistant', cleanReply);
+  incrementDepth(interjecting ? scoredUserId : msg.author.id);
 
   // Occasionally ping a random guild member
   let randomPing = '';
@@ -310,8 +360,8 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
 
   // ALWAYS reply something (even if model timed out)
   const sent = humanize(options);
-  const sentMsg = await msg.reply(sent).catch((e) => { console.error('reply err:', e?.message || e); return null; });
-  if (!isNovel) learn.recordSent(sentMsg, msg.author.id, msg.channel.id, knobs);
+  const sentMsg = await replyTo.reply(sent).catch((e) => { console.error('reply err:', e?.message || e); return null; });
+  if (!isNovel) learn.recordSent(sentMsg, scoredUserId, msg.channel.id, knobs);
 
   // Log what actually went out (ping + text + images), not the raw model output — skip bots (human-only policy)
   if (!msg.author.bot) {
