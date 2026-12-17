@@ -2,6 +2,10 @@
 
 ## v2.5.1 — 2026-12-17
 
+- **Build:** the app version is stripped from `greenbot-deps` (name and inputs). A version bump used to produce a new
+  ~800 MB node_modules that had to be rebuilt and copied to bot-01 in full (~20 min); now only the ~1 MB app changes.
+
+
 - Filter reports now always state **who / where / when**: poster (mention + ID, or "unknown" for pre-v2.5.0 pool
   files), `#channel`, and post time. Where the message object is gone, channel and time come from the Discord CDN
   source URL (channel ID + upload snowflake). The pool sweep now reports each removed file with its original source

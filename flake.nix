@@ -25,13 +25,21 @@
       # Split in two so a code change ships a few hundred KB, not ~800 MB:
       #  - greenbot-deps: node_modules only (rebuilt only when package-lock.json changes)
       #  - greenbot: the bot's own files + a symlink to the deps
+      # The app version is blanked out of the deps' inputs and name: before 2.5.2 every version bump made a
+      # "new" ~800 MB node_modules that had to be rebuilt and copied to bot-01 in full (~20 min on home upload).
+      # Stripped at eval time: builtins.toFile is addressed by content, so the same deps give the same path.
+      stripVersion = j: j // { version = "0.0.0"; } // lib.optionalAttrs (j ? packages) {
+        packages = j.packages // { "" = (j.packages."" or { }) // { version = "0.0.0"; }; };
+      };
+      depsSrc = pkgs.linkFarm "greenbot-deps-src" [
+        { name = "package.json"; path = builtins.toFile "package.json" (builtins.toJSON (stripVersion (lib.importJSON ./package.json))); }
+        { name = "package-lock.json"; path = builtins.toFile "package-lock.json" (builtins.toJSON (stripVersion (lib.importJSON ./package-lock.json))); }
+      ];
       greenbot-deps = pkgs.buildNpmPackage {
         pname = "greenbot-deps";
-        inherit version nodejs;
-        src = lib.fileset.toSource {
-          root = ./.;
-          fileset = lib.fileset.unions [ ./package.json ./package-lock.json ];
-        };
+        version = "0.0.0";
+        inherit nodejs;
+        src = depsSrc;
         npmDepsHash = "sha256-t8RESLX0XDbRPAoK6UbWaZSYYq+/cA0pJN1akg7HKWI=";
         dontNpmBuild = true;     # no build step — plain ESM
         npmInstallFlags = [ "--omit=dev" ];
