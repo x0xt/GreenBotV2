@@ -54,7 +54,7 @@ export async function execute(msg) {
       const m = matchCsamText(msg.content);
       if (m.saleAd) {
         const actions = await autoBanForSaleAd(msg, `text (${m.term})`);
-        await sendReport({ filepath: null, reason: `CSAM sale ad in message text (${m.term}) — poster auto-banned`, sourceUserId: msg.author.id, messageUrl: msg.url, ocrText: msg.content, actions });
+        await sendReport({ filepath: null, reason: `CSAM sale ad in message text (${m.term}) — poster auto-banned`, sourceUserId: msg.author.id, messageUrl: msg.url, channelId: msg.channelId, postedAt: msg.createdTimestamp, ocrText: msg.content, actions });
         return;
       }
     }

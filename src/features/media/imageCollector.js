@@ -173,6 +173,8 @@ async function saveImageFromUrl(inputUrl, msg = null) {
     const verdict = await runSaveFilter(filepath, resolved, {
       sourceUserId: msg?.author?.id ?? null,
       messageUrl: msg?.url ?? null,
+      channelId: msg?.channelId ?? null,
+      postedAt: msg?.createdTimestamp ?? null,
     }).catch(e => {
       console.error('[filter] runSaveFilter threw:', e?.message || e);
       return { ok: false, saleAd: false, reason: 'filter_crash' };
@@ -182,7 +184,7 @@ async function saveImageFromUrl(inputUrl, msg = null) {
       console.log(`IMAGE: not kept ${filename} (${verdict.reason})`);
       if (verdict.saleAd && msg) {
         const actions = await autoBanForSaleAd(msg, 'image');
-        await sendReport({ filepath, hashMd5: verdict.hashMd5, reason: 'CSAM sale ad in image — poster auto-banned', sourceUrl: resolved, sourceUserId: msg.author?.id, messageUrl: msg.url, actions });
+        await sendReport({ filepath, hashMd5: verdict.hashMd5, reason: 'CSAM sale ad in image — poster auto-banned', sourceUrl: resolved, sourceUserId: msg.author?.id, messageUrl: msg.url, channelId: msg.channelId, postedAt: msg.createdTimestamp, actions });
       }
       return false;
     }

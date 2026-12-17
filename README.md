@@ -108,6 +108,7 @@ DATA_DIR=/path/to/data node scripts/learn-report.mjs [userId]
 | `/greenban @user [reason]` | owner / admin | GreenBot ignores them completely; their pool images are purged. |
 | `/greenunban @user` | owner / admin | Lifts a greenban. |
 | `/greenbans` | owner / admin | Lists who's banned. |
+| `/greenunblock id:<n>` | owner / admin | Lifts a false filter block (`Block #n` in the report channel). |
 
 Old `!gb` prefix commands just point people at the slash commands.
 

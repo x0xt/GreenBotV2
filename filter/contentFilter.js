@@ -31,7 +31,7 @@ import {
   MODEL,
 } from '../src/shared/constants.js';
 
-import { logFilterDecision, isHashBlocked, addToBlocklist, recordScan } from './filterDb.js';
+import { logFilterDecision, isHashBlocked, addToBlocklist, recordScan, recordBlock } from './filterDb.js';
 import { matchCsamText } from './csamText.js';
 import { getClient } from './filterClient.js';
 
@@ -264,7 +264,18 @@ export async function readImageText(buffer) {
 // Report ping
 // ---------------------------------------------------------------------------
 
-async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false, sourceUserId = null, messageUrl = null, ocrText = null, actions = null }) {
+// Discord CDN attachment URLs carry the channel and an upload-time snowflake: enough for where + when even when
+// the original message object is long gone (e.g. images the pool sweep removes).
+const snowflakeMs = (id) => Number((BigInt(id) >> 22n) + 1420070400000n);
+function whereWhenFromUrl(url) {
+  const m = String(url || '').match(/discord(?:app)?\.(?:com|net)\/attachments\/(\d+)\/(\d+)\//);
+  return m ? { channelId: m[1], postedAt: snowflakeMs(m[2]) } : {};
+}
+
+async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false, sourceUserId = null, messageUrl = null, ocrText = null, actions = null, channelId = null, postedAt = null, blockId = null }) {
+  const fromUrl = whereWhenFromUrl(sourceUrl);
+  channelId = channelId ?? fromUrl.channelId ?? null;
+  postedAt  = postedAt  ?? fromUrl.postedAt  ?? null;
   const client = getClient();
   if (!client) {
     console.error('[filter] cannot send report — Discord client not set yet');
@@ -276,16 +287,19 @@ async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondr
     return;
   }
 
+  const tag = blockId ? ` — Block #${blockId}` : '';
   const header = isPostTime
-    ? '**[CONTENT FILTER]** Image blocked at post-time'
-    : '**[CONTENT FILTER]** Image blocked at save-time';
+    ? `**[CONTENT FILTER]** Image blocked at post-time${tag}`
+    : `**[CONTENT FILTER]** Image blocked at save-time${tag}`;
 
   const lines = [
     header,
     `**Reason:** ${reason}`,
     filepath      ? `**File:** \`${path.basename(filepath)}\`` : null,
     hashMd5       ? `**MD5:** \`${hashMd5}\`` : null,
-    sourceUserId  ? `**Posted by:** <@${sourceUserId}> (\`${sourceUserId}\`)` : null,
+    `**Posted by:** ${sourceUserId ? `<@${sourceUserId}> (\`${sourceUserId}\`)` : 'unknown (saved before v2.5.0 — see source URL)'}`,
+    channelId     ? `**Where:** <#${channelId}>` : null,
+    postedAt      ? `**When:** <t:${Math.floor(postedAt / 1000)}:F> (<t:${Math.floor(postedAt / 1000)}:R>)` : null,
     messageUrl    ? `**Message:** ${messageUrl}` : null,
     sourceUrl     ? `**Source URL:** <${sourceUrl}>` : null,
     actions       ? `**Done:** ${actions}` : null,
@@ -309,13 +323,17 @@ async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondr
 //   retry   — not judged (model down / timeout): don't cache now, but nothing is known to be wrong with it
 // ctx: { sourceUserId, messageUrl, isPostTime, report } — report=false suppresses the channel ping.
 export async function runSaveFilter(filepath, sourceUrl = null, ctx = {}) {
-  const { sourceUserId = null, messageUrl = null, isPostTime = false } = ctx;
+  const { sourceUserId = null, messageUrl = null, isPostTime = false, channelId = null, postedAt = null } = ctx;
   const decision = isPostTime ? 'blocked_post' : 'blocked_save';
   const block = async (reason, extra = {}) => {
     logFilterDecision({ filepath, hashMd5: extra.hashMd5, decision, reason, sourceUrl, nsfwjsJson: extra.nsfwjsJson });
     if (extra.blocklist) addToBlocklist(extra.hashMd5, reason);
-    if (extra.report !== false && ctx.report !== false) {
-      await sendReport({ filepath, sourceUrl, isPostTime, sourceUserId, messageUrl, reason: extra.label || reason, ...extra });
+    // reported blocks get a number (Block #N) so a false one can be named and lifted with /greenunblock
+    const blockId = (extra.report !== false && ctx.report !== false)
+      ? recordBlock({ hashMd5: extra.hashMd5, reason, detail: extra.label || reason, sourceUrl, sourceUserId, channelId, ocrText: extra.ocrText })
+      : null;
+    if (blockId !== null || (extra.report !== false && ctx.report !== false)) {
+      await sendReport({ filepath, sourceUrl, isPostTime, sourceUserId, messageUrl, channelId, postedAt, blockId, reason: extra.label || reason, ...extra });
     }
     return { ok: false, saleAd: !!extra.saleAd, reason, hashMd5: extra.hashMd5, ocrText: extra.ocrText ?? null, retry: !!extra.retry };
   };

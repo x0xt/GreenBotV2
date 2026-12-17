@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.5.1 — 2026-12-17
+
+- Filter reports now always state **who / where / when**: poster (mention + ID, or "unknown" for pre-v2.5.0 pool
+  files), `#channel`, and post time. Where the message object is gone, channel and time come from the Discord CDN
+  source URL (channel ID + upload snowflake). The pool sweep now reports each removed file with its original source
+  URL from the save-time log.
+- **Numbered blocks:** every reported block gets an ID (`Block #N`, table `blocks` in filter.db) with the hash, reason,
+  matched term, source and read text. **`/greenunblock id:<n>`** (owner/admins) lifts a false block: the hash leaves the
+  blocklist. Blocklist reset 2026-12-17 (only the confirmed CSAM-ad hash kept).
+
 ## v2.5.0 — 2026-12-17
 
 **Ban list and a content filter that reads text. Why: greenbot reposted a text-only image advertising child-abuse

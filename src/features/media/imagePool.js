@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import path from 'path';
 import { IMAGE_POOL_ROOT, IMAGE_POOL_MAX_FILES } from '../../shared/constants.js';
 import { ensureDir } from '../user/userMemory.js'; // We can reuse this helper
-import { isHashBlocked, logFilterDecision, getScan } from '../../../filter/filterDb.js';
+import { isHashBlocked, logFilterDecision, getScan, firstSourceUrl } from '../../../filter/filterDb.js';
 import { runSaveFilter, FILTER_VERSION } from '../../../filter/contentFilter.js';
 
 // Pool filenames are random and never rewritten, so a file's hash never changes — cache it.
@@ -65,7 +65,7 @@ export async function sweepPool() {
       let md5;
       try { md5 = await hashOf(filepath); } catch { continue; }
       if (passedCurrentFilter(md5)) continue;
-      const v = await runSaveFilter(filepath, null, { isPostTime: true }).catch(e => ({ ok: false, retry: true, reason: e?.message }));
+      const v = await runSaveFilter(filepath, firstSourceUrl(name), { isPostTime: true }).catch(e => ({ ok: false, retry: true, reason: e?.message }));
       checked++;
       if (v.ok) continue;
       if (v.retry) { console.warn(`[pool-sweep] vision model unavailable — pausing (${v.reason})`); break; }
