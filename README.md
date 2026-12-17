@@ -105,6 +105,9 @@ DATA_DIR=/path/to/data node scripts/learn-report.mjs [userId]
 | `/stats` | admin | Usage since last restart. |
 | `/depth @user` | admin | How far into the escalation someone is. |
 | `/lobotomy` | owner / admin | Restarts the bot. |
+| `/greenban @user [reason]` | owner / admin | GreenBot ignores them completely; their pool images are purged. |
+| `/greenunban @user` | owner / admin | Lifts a greenban. |
+| `/greenbans` | owner / admin | Lists who's banned. |
 
 Old `!gb` prefix commands just point people at the slash commands.
 

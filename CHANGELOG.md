@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.5.0 — 2026-12-17
+
+**Ban list and a content filter that reads text. Why: greenbot reposted a text-only image advertising child-abuse
+material for sale. It had been saved into his image pool from chat, and nsfwjs (the only check) looks for nudity, so
+white text on black passed as "Neutral".**
+
+Added
+- **`/greenban @user [reason]`**, `/greenunban @user`, `/greenbans` (owner/admins). A banned user doesn't exist to him:
+  no replies, image collection, spam mirror, learning, commands, reactions or roasts, and their messages and images are
+  left out of the room context and reply targets the model sees. Every pool image they contributed is deleted and its
+  hash blocklisted. Admins, the owner and the bot can't be banned. Stored in `filter.db` (`banned_users`).
+- **Text layer in the image filter** (`filter/contentFilter.js` `readImageText`): the local vision model transcribes
+  every image at 1024 px (first, middle and last frame for GIFs) and `filter/csamText.js` matches the text. It's a fixed
+  pattern list, not model judgement, with tolerance for dodges like `r#pe`, `c.p`, `p e d o` and leetspeak. The model's
+  own "involves minors" yes also blocks the image, but doesn't auto-ban.
+- **Auto-ban on CSAM sale ads**, in message text or in an image: the poster is greenbanned, the message deleted (if the
+  bot has Manage Messages) and a report goes to `FILTER_REPORT_CHANNEL`. Only the sale signature triggers it (an abuse
+  term plus a contact or selling term such as Telegram, Zangi or "dm for"). A bare "pedo" or "cp" in chat does not.
+- **Pool gate + sweep:** a pool file is only posted once its hash passed the current `FILTER_VERSION` (2). Everything
+  saved before this release is re-checked one file at a time in the background (`sweepPool`, every 10 min,
+  `POOL_SWEEP_INTERVAL_MS`). Until a file passes it simply isn't posted.
+
+Changed
+- **The filter fails closed.** If the image can't be read, the vision model is down or times out, or the filter
+  crashes, the image is not kept. Before, each of those meant "allow".
+- **Videos are no longer collected** (nothing can look inside them), and existing pool videos are removed by the sweep.
+- Images posted by bots (including greenbot himself) are no longer collected.
+- Filter reports name the poster, link the message and include the text read from the image.
+
 ## v2.4.0 — 2026-12-15
 
 **Gemini brain, roasts that land, conversations.**

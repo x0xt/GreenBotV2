@@ -3,6 +3,7 @@ import { ensureDir } from '../features/user/userMemory.js';
 import { IMAGE_POOL_ROOT, OLLAMA_HOST, MODEL } from '../shared/constants.js';
 import { fetchWithTimeout } from '../shared/network.js';
 import { setClient } from '../../filter/filterClient.js';
+import { startPoolSweep } from '../features/media/imagePool.js';
 
 let botStartTime = Date.now();
 export function getBotStartTime() { return botStartTime; }
@@ -21,6 +22,8 @@ export async function execute(client) {
   } catch (e) {
     console.warn('Ollama not reachable at startup:', e?.message || e);
   }
+
+  startPoolSweep(); // v2.5.0: re-check every pool file against the current filter before it can be posted
 
   console.log(`Logged in as ${client.user.tag} (MODEL=${MODEL}, HOST=${OLLAMA_HOST})`);
 }

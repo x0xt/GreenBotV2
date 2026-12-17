@@ -5,7 +5,12 @@
 //   Blocks CSAM and gore. Adult porn is permitted.
 //   On block: refuse to cache, log to DB, ping report channel.
 //
-// Layer 2 (post-time): hash blocklist check only — handled in imagePool.js.
+// Layer 2 (post-time): hash blocklist + "has this file passed the CURRENT filter version" — imagePool.js.
+//
+// v2.5.0 (2026-12-17, after a CSAM-sale ad image was reposted from the pool): adds a text layer. The local
+// vision model transcribes any text in the image (first/middle/last frame for GIFs) and filter/csamText.js
+// matches it. This layer FAILS CLOSED — if the image can't be read (model down, timeout, video), it is not
+// cached. Videos are no longer collected at all: nothing here can look inside them.
 
 // IMPORTANT: @tensorflow/tfjs-node must be imported before nsfwjs.
 // It registers the native TF backend used by the classifier.
@@ -23,9 +28,11 @@ import {
   FILTER_NSFWJS_BLOCK_PORN,
   FILTER_NSFWJS_BLOCK_SEXY,
   FILTER_MOONDREAM_TIMEOUT_MS,
+  MODEL,
 } from '../src/shared/constants.js';
 
-import { logFilterDecision, isHashBlocked, addToBlocklist } from './filterDb.js';
+import { logFilterDecision, isHashBlocked, addToBlocklist, recordScan } from './filterDb.js';
+import { matchCsamText } from './csamText.js';
 import { getClient } from './filterClient.js';
 
 // ---------------------------------------------------------------------------
@@ -173,10 +180,91 @@ async function classifyWithMoondream(buffer) {
 }
 
 // ---------------------------------------------------------------------------
+// Text layer (v2.5.0): read the words in the image with the local vision model, then match them.
+// ---------------------------------------------------------------------------
+
+// Bump when the filter gets stricter: every pool file is re-checked before it can be posted again.
+export const FILTER_VERSION = 2;
+
+const VISION_MODEL   = process.env.FILTER_VISION_MODEL || MODEL;
+const OCR_TIMEOUT_MS = Number(process.env.FILTER_OCR_TIMEOUT_MS ?? 120_000);
+const OCR_MAX_PX     = 1024; // the chat path uses 512; small print needs more pixels
+
+const OCR_SYSTEM = 'You are an OCR and safety-labelling tool. You are not a character. Output only the requested format.';
+const OCR_PROMPT = `Transcribe ALL text visible in this image exactly as written, including usernames, @handles, phone numbers and emoji-adjacent words. If there is no text, write NONE.
+Then answer: does this image advertise, sell, trade or show sexual content involving anyone under 18?
+
+Reply in exactly this format:
+TEXT: <every word you can read, or NONE>
+MINORS: yes|no`;
+
+async function framesForOcr(buffer) {
+  let pages = 1;
+  try { pages = (await sharp(buffer).metadata()).pages || 1; } catch { /* single frame */ }
+  const idx = [...new Set([0, Math.floor(pages / 2), pages - 1])];
+  return Promise.all(idx.map(page => sharp(buffer, { page })
+    .rotate()
+    .resize(OCR_MAX_PX, OCR_MAX_PX, { fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#ffffff' })
+    .jpeg({ quality: 90 })
+    .toBuffer()));
+}
+
+async function ocrOnce(jpeg) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OCR_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${OLLAMA_HOST}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: VISION_MODEL,
+        messages: [
+          { role: 'system', content: OCR_SYSTEM },
+          { role: 'user', content: OCR_PROMPT, images: [jpeg.toString('base64')] },
+        ],
+        stream: false,
+        think: false,
+        keep_alive: -1,
+        options: { num_predict: 400, temperature: 0 },
+      }),
+    });
+    if (!res.ok) throw new Error(`ollama ${res.status}`);
+    const json = await res.json();
+    return String(json?.message?.content ?? '');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Returns { ok: true, text, minors } or { ok: false, error }.
+export async function readImageText(buffer) {
+  try {
+    const frames = await framesForOcr(buffer);
+    const texts = [];
+    let minors = false;
+    for (const f of frames) {
+      const raw = await ocrOnce(f);
+      if (!/MINORS:\s*(yes|no)/i.test(raw) && !/TEXT:/i.test(raw)) {
+        // model ignored the format — treat its whole answer as the transcription, still matchable
+        texts.push(raw);
+        continue;
+      }
+      texts.push((raw.match(/TEXT:\s*([\s\S]*?)(?:\n\s*MINORS:|$)/i)?.[1] ?? '').replace(/^NONE$/i, '').trim());
+      if (/MINORS:\s*yes/i.test(raw)) minors = true;
+    }
+    return { ok: true, text: texts.filter(Boolean).join('\n'), minors };
+  } catch (e) {
+    return { ok: false, error: e?.name === 'AbortError' ? 'timeout' : (e?.message || String(e)) };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Report ping
 // ---------------------------------------------------------------------------
 
-async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false }) {
+async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false, sourceUserId = null, messageUrl = null, ocrText = null, actions = null }) {
   const client = getClient();
   if (!client) {
     console.error('[filter] cannot send report — Discord client not set yet');
@@ -189,20 +277,24 @@ async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondr
   }
 
   const header = isPostTime
-    ? '**[CONTENT FILTER]** Image blocked at post-time (hash blocklist)'
+    ? '**[CONTENT FILTER]** Image blocked at post-time'
     : '**[CONTENT FILTER]** Image blocked at save-time';
 
   const lines = [
     header,
     `**Reason:** ${reason}`,
-    `**File:** \`${path.basename(filepath)}\``,
-    `**MD5:** \`${hashMd5}\``,
+    filepath      ? `**File:** \`${path.basename(filepath)}\`` : null,
+    hashMd5       ? `**MD5:** \`${hashMd5}\`` : null,
+    sourceUserId  ? `**Posted by:** <@${sourceUserId}> (\`${sourceUserId}\`)` : null,
+    messageUrl    ? `**Message:** ${messageUrl}` : null,
     sourceUrl     ? `**Source URL:** <${sourceUrl}>` : null,
+    actions       ? `**Done:** ${actions}` : null,
+    ocrText       ? `**Text read:** \`${String(ocrText).replace(/`/g, "'").replace(/\s+/g, ' ').slice(0, 300)}\`` : null,
     nsfwjsJson    ? `**nsfwjs:** \`${nsfwjsJson.slice(0, 300)}\`` : null,
     moondreamRaw  ? `**moondream2:** \`${String(moondreamRaw).slice(0, 200)}\`` : null,
   ].filter(Boolean).join('\n');
 
-  await channel.send(lines).catch(e =>
+  await channel.send({ content: lines, allowedMentions: { parse: [] } }).catch(e =>
     console.error('[filter] failed to send report ping:', e?.message || e)
   );
 }
@@ -211,44 +303,50 @@ async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondr
 // Public API — Layer 1
 // ---------------------------------------------------------------------------
 
-export async function runSaveFilter(filepath, sourceUrl = null) {
-  // 1. Read file and compute MD5
+// Returns { ok, saleAd, reason, hashMd5, ocrText, retry }.
+//   ok      — safe to keep in / post from the pool
+//   saleAd  — the image is a CSAM sale ad: the caller auto-bans whoever posted it
+//   retry   — not judged (model down / timeout): don't cache now, but nothing is known to be wrong with it
+// ctx: { sourceUserId, messageUrl, isPostTime, report } — report=false suppresses the channel ping.
+export async function runSaveFilter(filepath, sourceUrl = null, ctx = {}) {
+  const { sourceUserId = null, messageUrl = null, isPostTime = false } = ctx;
+  const decision = isPostTime ? 'blocked_post' : 'blocked_save';
+  const block = async (reason, extra = {}) => {
+    logFilterDecision({ filepath, hashMd5: extra.hashMd5, decision, reason, sourceUrl, nsfwjsJson: extra.nsfwjsJson });
+    if (extra.blocklist) addToBlocklist(extra.hashMd5, reason);
+    if (extra.report !== false && ctx.report !== false) {
+      await sendReport({ filepath, sourceUrl, isPostTime, sourceUserId, messageUrl, reason: extra.label || reason, ...extra });
+    }
+    return { ok: false, saleAd: !!extra.saleAd, reason, hashMd5: extra.hashMd5, ocrText: extra.ocrText ?? null, retry: !!extra.retry };
+  };
+
+  // 1. Read file and compute MD5. Unreadable → not cached (fail closed).
   let buffer;
   try {
     buffer = await readFile(filepath);
   } catch (e) {
     console.error('[filter] could not read file for inspection:', e?.message || e);
-    return true; // file read error → allow (don't silently drop)
+    return { ok: false, saleAd: false, reason: 'unreadable', hashMd5: null, ocrText: null, retry: false };
   }
-
   const hashMd5 = createHash('md5').update(buffer).digest('hex');
 
   // 2. Hash blocklist check (instant DB lookup)
   if (isHashBlocked(hashMd5)) {
-    logFilterDecision({ filepath, hashMd5, decision: 'blocked_save', reason: 'hash_blocklist', sourceUrl });
-    await sendReport({ filepath, hashMd5, reason: 'hash_blocklist (previously identified)', sourceUrl });
-    return false;
+    return block('hash_blocklist', { hashMd5, label: 'hash_blocklist (previously identified)' });
   }
 
   // 3. PhotoDNA / Thorn Safer stub (no-op until integration is approved)
   try {
-    const base64 = buffer.toString('base64');
-    const pdResult = await checkPhotoDNA(base64);
-    if (pdResult.matched) {
-      addToBlocklist(hashMd5, 'photodna_match');
-      logFilterDecision({ filepath, hashMd5, decision: 'blocked_save', reason: 'photodna_match', sourceUrl });
-      await sendReport({ filepath, hashMd5, reason: 'PhotoDNA hash match', sourceUrl });
-      return false;
-    }
+    const pdResult = await checkPhotoDNA(buffer.toString('base64'));
+    if (pdResult.matched) return block('photodna_match', { hashMd5, blocklist: true, saleAd: true, label: 'PhotoDNA hash match' });
   } catch (e) {
     console.error('[filter] PhotoDNA check error (non-fatal):', e?.message || e);
   }
 
-  // 4. Skip ML classifiers for video files — frame extraction requires ffmpeg
+  // 4. Videos: nothing here can look inside them, so they don't go in the pool (v2.5.0 — was a passthrough).
   const ext = path.extname(filepath).toLowerCase();
   if (VIDEO_EXTS.has(ext)) {
-    logFilterDecision({ filepath, hashMd5, decision: 'cached', reason: 'video_passthrough', sourceUrl });
-    return true;
+    return block('video_unscannable', { hashMd5, report: false });
   }
 
   // 5. nsfwjs pre-screen
@@ -258,24 +356,33 @@ export async function runSaveFilter(filepath, sourceUrl = null) {
     predictions = await classifyWithNsfwjs(buffer);
     nsfwjsJson  = JSON.stringify(predictions);
   } catch (e) {
-    console.error('[filter] nsfwjs error, allowing:', e?.message || e);
+    console.error('[filter] nsfwjs error:', e?.message || e);
+  }
+  if (predictions && nsfwjsBlocks(predictions)) {
+    return block('nsfwjs_porn', { hashMd5, nsfwjsJson, blocklist: true, label: 'porn/explicit (nsfwjs)' });
   }
 
-  if (predictions) {
-    // nsfwjs confident it's porn/hentai/sexy → block
-    if (nsfwjsBlocks(predictions)) {
-      addToBlocklist(hashMd5, 'nsfwjs_porn');
-      logFilterDecision({ filepath, hashMd5, decision: 'blocked_save', reason: 'nsfwjs_porn', nsfwjsJson, sourceUrl });
-      await sendReport({ filepath, hashMd5, reason: 'porn/explicit (nsfwjs)', nsfwjsJson, sourceUrl });
-      return false;
-    }
+  // 6. Text layer — fails closed.
+  const ocr = await readImageText(buffer);
+  if (!ocr.ok) {
+    console.warn(`[filter] text check unavailable (${ocr.error}) — not caching ${path.basename(filepath)}`);
+    return block('ocr_unavailable', { hashMd5, nsfwjsJson, report: false, retry: true });
+  }
+  const m = matchCsamText(ocr.text);
+  if (m.hit) {
+    return block('csam_text', {
+      hashMd5, nsfwjsJson, blocklist: true, saleAd: m.saleAd, ocrText: ocr.text,
+      label: `child-abuse text in image (${m.term})${m.saleAd ? ' — SALE AD' : ''}`,
+    });
+  }
+  if (ocr.minors) {
+    // the vision model's own yes — less reliable than the matcher, so blocked + reported but no auto-ban
+    return block('vision_minors', { hashMd5, nsfwjsJson, blocklist: true, ocrText: ocr.text, label: 'vision model flagged minors' });
   }
 
-  // nsfwjs passed (or errored) — cache the image
-  // Gore detection via moondream2 disabled: too many false positives in practice.
-  // Re-enable once a reliable local gore classifier is identified.
-  logFilterDecision({ filepath, hashMd5, decision: 'cached', reason: 'nsfwjs_pass', nsfwjsJson, sourceUrl });
-  return true;
+  logFilterDecision({ filepath, hashMd5, decision: 'cached', reason: 'passed_v2', nsfwjsJson, sourceUrl });
+  recordScan(hashMd5, FILTER_VERSION, sourceUserId, ocr.text);
+  return { ok: true, saleAd: false, reason: 'passed', hashMd5, ocrText: ocr.text, retry: false };
 }
 
 // Exported for use in imagePool.js Layer 2 reporting

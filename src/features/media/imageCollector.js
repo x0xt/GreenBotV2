@@ -14,7 +14,8 @@ import {
 import { fetchWithTimeout } from '../../shared/network.js';
 import { ensureDir } from '../user/userMemory.js';
 import { prunePool } from './imagePool.js';
-import { runSaveFilter } from '../../../filter/contentFilter.js';
+import { runSaveFilter, sendReport } from '../../../filter/contentFilter.js';
+import { isBanned, autoBanForSaleAd } from '../moderation/ban.js';
 
 // ---------- helpers ----------
 
@@ -109,7 +110,9 @@ async function probe(url) {
   return { ok: false };
 }
 
-async function saveImageFromUrl(inputUrl) {
+const VIDEO_EXTS = new Set(['.mp4', '.mov', '.webm']);
+
+async function saveImageFromUrl(inputUrl, msg = null) {
   try {
     const cleaned = tidyUrl(inputUrl);
     if (!cleaned) return false;
@@ -124,7 +127,8 @@ async function saveImageFromUrl(inputUrl) {
         return false;
       }
       const extFromCT = contentTypeToExt(head.contentType);
-      if (extFromCT && !IMAGE_ALLOWED_EXTENSIONS.includes(extFromCT)) {
+      // v2.5.0: videos aren't collected — the filter can't see inside them
+      if (extFromCT && (!IMAGE_ALLOWED_EXTENSIONS.includes(extFromCT) || VIDEO_EXTS.has(extFromCT))) {
         console.log(`Skipping disallowed content-type ${head.contentType}: ${resolved}`);
         return false;
       }
@@ -152,7 +156,7 @@ async function saveImageFromUrl(inputUrl) {
       if (guessed) ext = guessed;
     }
 
-    if (!ext || !IMAGE_ALLOWED_EXTENSIONS.includes(ext)) {
+    if (!ext || !IMAGE_ALLOWED_EXTENSIONS.includes(ext) || VIDEO_EXTS.has(ext)) {
       await response.body?.cancel().catch(() => {});
       return false;
     }
@@ -165,14 +169,21 @@ async function saveImageFromUrl(inputUrl) {
     await pipeline(response.body, createWriteStream(filepath));
     console.log(`IMAGE: saved ${resolved} → ${filename}`);
 
-    // Content filter — Layer 1 (save-time)
-    const filterPassed = await runSaveFilter(filepath, resolved).catch(e => {
-      console.error('[filter] runSaveFilter threw unexpectedly:', e?.message || e);
-      return true; // unexpected filter crash → allow, don't silently drop legit images
+    // Content filter — Layer 1 (save-time). Fails closed: a filter crash means the image is not kept.
+    const verdict = await runSaveFilter(filepath, resolved, {
+      sourceUserId: msg?.author?.id ?? null,
+      messageUrl: msg?.url ?? null,
+    }).catch(e => {
+      console.error('[filter] runSaveFilter threw:', e?.message || e);
+      return { ok: false, saleAd: false, reason: 'filter_crash' };
     });
-    if (!filterPassed) {
+    if (!verdict.ok) {
       await unlink(filepath).catch(() => {});
-      console.log(`IMAGE: blocked and deleted ${filename}`);
+      console.log(`IMAGE: not kept ${filename} (${verdict.reason})`);
+      if (verdict.saleAd && msg) {
+        const actions = await autoBanForSaleAd(msg, 'image');
+        await sendReport({ filepath, hashMd5: verdict.hashMd5, reason: 'CSAM sale ad in image — poster auto-banned', sourceUrl: resolved, sourceUserId: msg.author?.id, messageUrl: msg.url, actions });
+      }
       return false;
     }
 
@@ -188,6 +199,7 @@ async function saveImageFromUrl(inputUrl) {
 
 export async function collectImage(msg) {
   try {
+    if (msg?.author?.bot || isBanned(msg?.author?.id)) return;
     const urls = new Set();
 
     // 1) attachments
@@ -219,7 +231,7 @@ for (const att of [...(msg.attachments?.values?.() ?? [])]) {
 
     // try each unique URL until one sticks
     for (const u of urls) {
-      if (await saveImageFromUrl(u)) break;
+      if (await saveImageFromUrl(u, msg)) break;
     }
   } catch (err) {
     console.error('collectImage() failed:', err?.message || err);

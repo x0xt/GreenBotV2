@@ -16,6 +16,7 @@ import { notifyTimeout } from '../../shared/notifyTimeout.js';
 import { trackAndCheck } from './milestones.js';
 import { prepareAttachment } from '../vision/imageDescriber.js';
 import { scrubText, buildRoomContext, getReplyTarget } from './channelContext.js';
+import { isBanned } from '../moderation/ban.js';
 import { pickObsession } from './obsessions.js';
 import * as learn from '../learn/index.js';
 import { bestOf, rememberReply, ROAST_SHAPES, SHAPES } from './candidates.js';
@@ -325,7 +326,7 @@ export async function handleAiChat(msg, interjecting, opts = {}) {
   if (msg.guild && Math.random() < 0.02) {
     const cutoff = Date.now() - 30 * 60 * 1000;
     const recent = [...new Set(msg.channel.messages.cache
-      .filter(m => m.createdTimestamp >= cutoff && !m.author.bot && m.author.id !== msg.author.id)
+      .filter(m => m.createdTimestamp >= cutoff && !m.author.bot && m.author.id !== msg.author.id && !isBanned(m.author.id))
       .map(m => m.author.id))];
     if (recent.length > 0) {
       const picked = recent[Math.floor(Math.random() * recent.length)];

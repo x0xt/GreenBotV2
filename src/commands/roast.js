@@ -3,6 +3,7 @@ import { ollamaChat } from '../features/ai/ollamaClient.js';
 import { shapeWithSeed } from '../features/ai/tone.js';
 import { safe } from '../shared/safe.js';
 import { replaceBotRefs, stripExoticUnicode } from '../features/ai/aiHandler.js';
+import { isBanned } from '../features/moderation/ban.js';
 import { check as cooldownCheck, set as cooldownSet } from '../shared/cooldown.js';
 
 const ROAST_COOLDOWN_MS = 30_000;
@@ -21,7 +22,7 @@ export async function execute(interaction) {
   }
 
   const target = interaction.options.getUser('target');
-  if (target.id === interaction.client.user.id) {
+  if (target.id === interaction.client.user.id || isBanned(target.id)) { // v2.5.0: banned users don't exist to him
     return interaction.reply({ content: 'no.', ephemeral: true });
   }
 

@@ -15,6 +15,10 @@ import { getRandomImage } from '../features/media/imagePool.js';
 import { MYSTIQUE_EVASIVE_LINES } from '../shared/constants.js';
 import * as learn from '../features/learn/index.js';
 import { getDepth } from '../features/ai/depthTracker.js';
+import { isBanned, autoBanForSaleAd } from '../features/moderation/ban.js';
+import { matchCsamText } from '../../filter/csamText.js';
+import { sendReport } from '../../filter/contentFilter.js';
+import { isAdmin } from '../shared/constants.js';
 
 
 
@@ -39,6 +43,21 @@ export async function execute(msg) {
   try {
     if (msg.author?.id === msg.client.user?.id) return; // never reply to itself
     const isBot = msg.author?.bot ?? false;
+
+    // v2.5.0 /greenban: a banned user does not exist to him. Nothing below runs — no reply, no image
+    // collection, no spam mirror, no learning.
+    if (isBanned(msg.author?.id)) return;
+
+    // v2.5.0: CSAM sale ads in plain text → auto-ban the poster, delete it, report. Only the sale signature
+    // (abuse term + contact/selling term) triggers this; a bare insult like "pedo" does not.
+    if (!isBot && msg.guild && !isAdmin(msg.author?.id)) {
+      const m = matchCsamText(msg.content);
+      if (m.saleAd) {
+        const actions = await autoBanForSaleAd(msg, `text (${m.term})`);
+        await sendReport({ filepath: null, reason: `CSAM sale ad in message text (${m.term}) — poster auto-banned`, sourceUserId: msg.author.id, messageUrl: msg.url, ocrText: msg.content, actions });
+        return;
+      }
+    }
 
     // Track spam buildup for every non-bot message
     if (!isBot && msg.guild) {

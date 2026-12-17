@@ -1,3 +1,4 @@
+import { isBanned } from '../moderation/ban.js';
 // Context the model never had before 2026-12-09: what a reply points at, and what the room was just saying.
 // Text only — no extra vision cost. Sized for CPU prefill on bot-01 (~100 tokens ≈ 1 s).
 
@@ -46,7 +47,7 @@ export function buildRoomContext(msg, max = ROOM_MAX_MESSAGES) {
   if (!cache) return '';
   const cutoff = msg.createdTimestamp - ROOM_WINDOW_MS;
   const lines = [...cache.values()]
-    .filter(m => m.id !== msg.id && !m.author?.bot && m.createdTimestamp >= cutoff && m.createdTimestamp <= msg.createdTimestamp)
+    .filter(m => m.id !== msg.id && !m.author?.bot && !isBanned(m.author?.id) && m.createdTimestamp >= cutoff && m.createdTimestamp <= msg.createdTimestamp)
     .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
     .slice(-max)
     .map(lineFor)
@@ -61,6 +62,7 @@ export async function getReplyTarget(msg, botId) {
   if (!msg.reference?.messageId) return null;
   const ref = await msg.fetchReference().catch(() => null);
   if (!ref) return null;
+  if (isBanned(ref.author?.id)) return null; // v2.5.0: a banned user's message (and image) never reaches the model
   const isSelf = ref.author?.id === botId;
   const text = (lineFor(ref) || '').replace(/^[^:]*: /, '').slice(0, REPLY_TARGET_CHARS);
   const label = isSelf ? 'replying to what you said' : `replying to ${nameOf(ref)}`;
@@ -79,7 +81,7 @@ export function roomLines(msg, max = ROOM_MAX_MESSAGES) {
   if (!cache) return [];
   const cutoff = msg.createdTimestamp - ROOM_WINDOW_MS;
   return [...cache.values()]
-    .filter(m => m.id !== msg.id && !m.author?.bot && m.createdTimestamp >= cutoff && m.createdTimestamp <= msg.createdTimestamp)
+    .filter(m => m.id !== msg.id && !m.author?.bot && !isBanned(m.author?.id) && m.createdTimestamp >= cutoff && m.createdTimestamp <= msg.createdTimestamp)
     .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
     .slice(-max)
     .map(m => ({ m, authorId: m.author?.id, name: nameOf(m), text: scrubText(m.content).replace(/\s+/g, ' ').slice(0, ROOM_LINE_CHARS) }))
