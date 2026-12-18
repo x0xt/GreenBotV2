@@ -40,7 +40,7 @@
         version = "0.0.0";
         inherit nodejs;
         src = depsSrc;
-        npmDepsHash = "sha256-t8RESLX0XDbRPAoK6UbWaZSYYq+/cA0pJN1akg7HKWI=";
+        npmDepsHash = "sha256-ef4qnNNLOqbeypO2qCG7Ru3MDzbO91fuPuW7zgdDn20=";   # changed 2026-12-18: lock is now re-serialised with the version stripped
         dontNpmBuild = true;     # no build step — plain ESM
         npmInstallFlags = [ "--omit=dev" ];
 
