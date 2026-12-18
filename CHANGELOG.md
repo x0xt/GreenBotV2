@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.6.1 — 2026-12-18
+
+- **Pool sweep no longer stalls on one file.** Since v2.5.1 the sweep had been stuck 134 times on one 262-frame GIF:
+  the vision model looped on its middle frame, Ollama aborted with `token repeat limit reached` (HTTP 500), and any
+  OCR error read as "model down", so the sweep paused there every 10 minutes and ~400 of 500 pool files were never
+  cleared. Now: a looping frame gets one retry with `repeat_penalty` 1.3 (fixed that GIF); if it still loops the
+  file is dropped (fail closed, `ocr_unreadable`); the sweep pauses only after 3 failures in a row.
+
 ## v2.6.0 — 2026-12-18
 
 **A real image model decides what's nude.** Why: nsfwjs blocked at 0.40 and called cartoons "Hentai" — 5 of the

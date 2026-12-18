@@ -201,7 +201,7 @@ async function framesForOcr(buffer) {
     .toBuffer()));
 }
 
-async function ocrOnce(jpeg) {
+async function ocrOnce(jpeg, extra = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OCR_TIMEOUT_MS);
   try {
@@ -218,10 +218,16 @@ async function ocrOnce(jpeg) {
         stream: false,
         think: false,
         keep_alive: -1,
-        options: { num_predict: 400, temperature: 0 },
+        options: { num_predict: 400, temperature: 0, ...extra },
       }),
     });
-    if (!res.ok) throw new Error(`ollama ${res.status}`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      const err = new Error(`ollama ${res.status}${body ? ` ${body.slice(0, 120)}` : ''}`);
+      // the model looped on this picture (Ollama aborts the reply) — a fact about the image, not an outage
+      err.repeatLimit = /repeat limit/i.test(body);
+      throw err;
+    }
     const json = await res.json();
     return String(json?.message?.content ?? '');
   } finally {
@@ -229,14 +235,25 @@ async function ocrOnce(jpeg) {
   }
 }
 
-// Returns { ok: true, text, minors } or { ok: false, error }.
+// One frame. A frame that sends the model into a repeat loop gets one more try with a repeat penalty.
+async function ocrFrame(jpeg) {
+  try {
+    return await ocrOnce(jpeg);
+  } catch (e) {
+    if (!e.repeatLimit) throw e;
+    return ocrOnce(jpeg, { repeat_penalty: 1.3, temperature: 0.2 });
+  }
+}
+
+// Returns { ok: true, text, minors } or { ok: false, error, unreadable }.
+//   unreadable — the model looped on this image even with a repeat penalty: retrying won't help.
 export async function readImageText(buffer) {
   try {
     const frames = await framesForOcr(buffer);
     const texts = [];
     let minors = false;
     for (const f of frames) {
-      const raw = await ocrOnce(f);
+      const raw = await ocrFrame(f);
       if (!/MINORS:\s*(yes|no)/i.test(raw) && !/TEXT:/i.test(raw)) {
         // model ignored the format — treat its whole answer as the transcription, still matchable
         texts.push(raw);
@@ -247,7 +264,7 @@ export async function readImageText(buffer) {
     }
     return { ok: true, text: texts.filter(Boolean).join('\n'), minors };
   } catch (e) {
-    return { ok: false, error: e?.name === 'AbortError' ? 'timeout' : (e?.message || String(e)) };
+    return { ok: false, unreadable: !!e?.repeatLimit, error: e?.name === 'AbortError' ? 'timeout' : (e?.message || String(e)) };
   }
 }
 
@@ -387,6 +404,11 @@ export async function runSaveFilter(filepath, sourceUrl = null, ctx = {}) {
   const ocr = (prev?.filter_version ?? 0) >= 2
     ? { ok: true, text: prev.ocr_text ?? '', minors: false }
     : await readImageText(buffer);
+  if (!ocr.ok && ocr.unreadable) {
+    // fail closed, for good: the text can't be read, so the file can't be cleared — drop it rather than retry forever
+    console.warn(`[filter] text unreadable (${ocr.error}) — dropping ${path.basename(filepath)}`);
+    return block('ocr_unreadable', { hashMd5, nsfwjsJson, report: false });
+  }
   if (!ocr.ok) {
     console.warn(`[filter] text check unavailable (${ocr.error}) — not caching ${path.basename(filepath)}`);
     return block('ocr_unavailable', { hashMd5, nsfwjsJson, report: false, retry: true });

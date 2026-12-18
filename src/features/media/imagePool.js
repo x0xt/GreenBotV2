@@ -58,7 +58,7 @@ let sweeping = false;
 export async function sweepPool() {
   if (sweeping) return;
   sweeping = true;
-  let checked = 0, removed = 0;
+  let checked = 0, removed = 0, failsInARow = 0;
   try {
     for (const name of await getPoolFiles()) {
       const filepath = path.join(IMAGE_POOL_ROOT, name);
@@ -67,8 +67,14 @@ export async function sweepPool() {
       if (passedCurrentFilter(md5)) continue;
       const v = await runSaveFilter(filepath, firstSourceUrl(name), { isPostTime: true }).catch(e => ({ ok: false, retry: true, reason: e?.message }));
       checked++;
-      if (v.ok) continue;
-      if (v.retry) { console.warn(`[pool-sweep] vision model unavailable — pausing (${v.reason})`); break; }
+      if (v.ok) { failsInARow = 0; continue; }
+      if (v.retry) {
+        // one bad file used to stall the whole sweep (v2.5.1: 134 passes stuck on one GIF); pause only when
+        // the model fails several files in a row, i.e. it's actually down
+        if (++failsInARow >= 3) { console.warn(`[pool-sweep] vision model unavailable — pausing (${v.reason})`); break; }
+        continue;
+      }
+      failsInARow = 0;
       await unlink(filepath).catch(() => {});
       hashCache.delete(name);
       removed++;
