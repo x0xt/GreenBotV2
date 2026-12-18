@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.6.0 — 2026-12-18
+
+**A real image model decides what's nude.** Why: nsfwjs blocked at 0.40 and called cartoons "Hentai" — 5 of the
+first 6 numbered blocks were memes/drawings (a purple unicorn, a Mr. Roboto GIF, a coin-flip Porn 0.52 vs Neutral
+0.47). Its bigger InceptionV3 model still put a drawing at 95%, and the local Gemma vision model said "not explicit"
+even to L'Origine du monde, so neither could judge.
+
+- **Nudity judge: Falconsai/nsfw_image_detection** (ViT trained on photos and drawings, Apache-2.0) via
+  `onnxruntime-node`, CPU, ~0.3 s/image, first/middle/last frame for GIFs (`filter/nsfwModel.js`). Blocks at
+  `FILTER_NSFW_BLOCK` = 0.85. Pinned model file fetched by the flake into its own store path (343 MB, shipped once);
+  path in `GREENBOT_NSFW_MODEL`. Fails closed (not cached, retried) if the model can't load.
+- **nsfwjs is log-only**: its scores still appear in reports (`nsfwjs (log only)`) and the log for comparison.
+- Nudity blocks are **not hash-blocklisted** (the model is deterministic; a threshold change or `/greenunblock`
+  shouldn't fight a permanent entry). Reports show `Nudity model: nsfw NN%`.
+- `FILTER_VERSION` 3: the pool is re-checked, but files whose text already passed at v2 reuse the stored reading
+  instead of redoing ~9 s of OCR, so the 500-file re-sweep takes minutes, not an hour.
+- Tested on the 5 false-positive blocks (all pass now, nsfw ≤0.2%), the 1 nude drawing (blocked at 100%), and 4
+  classical paintings (pass — art nudes aren't flagged by this model).
+- Flake: onnxruntime's CUDA install step skipped; only its linux-x64 CPU library kept (47 MB, was 548 MB).
+
 ## v2.5.1 — 2026-12-17
 
 - **Build:** the app version is stripped from `greenbot-deps` (name and inputs). A version bump used to produce a new

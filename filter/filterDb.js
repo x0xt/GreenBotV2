@@ -90,7 +90,7 @@ const stmts = {
   banInsert:  () => db.prepare(`INSERT OR REPLACE INTO banned_users (user_id, added_at, added_by, reason) VALUES (?, ?, ?, ?)`),
   banDelete:  () => db.prepare(`DELETE FROM banned_users WHERE user_id = ?`),
   banAll:     () => db.prepare(`SELECT user_id, added_at, added_by, reason FROM banned_users ORDER BY added_at DESC`),
-  scanGet:    () => db.prepare(`SELECT filter_version, source_user_id FROM pool_scan WHERE hash_md5 = ?`),
+  scanGet:    () => db.prepare(`SELECT filter_version, source_user_id, ocr_text FROM pool_scan WHERE hash_md5 = ?`),
   scanPut:    () => db.prepare(`INSERT OR REPLACE INTO pool_scan (hash_md5, filter_version, ts, source_user_id, ocr_text) VALUES (?, ?, ?, ?, ?)`),
   scanByUser: () => db.prepare(`SELECT hash_md5 FROM pool_scan WHERE source_user_id = ?`),
   blockInsert: () => db.prepare(`INSERT INTO blocks (ts, hash_md5, reason, detail, source_url, source_user_id, channel_id, ocr_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),

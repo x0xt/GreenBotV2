@@ -1,8 +1,8 @@
 // filter/contentFilter.js
 // Two-layer content filter for the image pool.
 //
-// Layer 1 (save-time): nsfwjs fast pre-screen → moondream2 contextual verdict.
-//   Blocks CSAM and gore. Adult porn is permitted.
+// Layer 1 (save-time): nudity model (filter/nsfwModel.js, v2.6.0) → text layer (OCR + csamText.js).
+//   Blocks nudity/explicit images and child-abuse text. (moondream2/gore code below is unused since v2.x.)
 //   On block: refuse to cache, log to DB, ping report channel.
 //
 // Layer 2 (post-time): hash blocklist + "has this file passed the CURRENT filter version" — imagePool.js.
@@ -25,13 +25,13 @@ import {
   OLLAMA_HOST,
   FILTER_REPORT_CHANNEL,
   FILTER_NSFWJS_FAST_PASS_NEUTRAL,
-  FILTER_NSFWJS_BLOCK_PORN,
-  FILTER_NSFWJS_BLOCK_SEXY,
+  FILTER_NSFW_BLOCK,
   FILTER_MOONDREAM_TIMEOUT_MS,
   MODEL,
 } from '../src/shared/constants.js';
 
-import { logFilterDecision, isHashBlocked, addToBlocklist, recordScan, recordBlock } from './filterDb.js';
+import { logFilterDecision, isHashBlocked, addToBlocklist, recordScan, recordBlock, getScan } from './filterDb.js';
+import { nsfwScore } from './nsfwModel.js';
 import { matchCsamText } from './csamText.js';
 import { getClient } from './filterClient.js';
 
@@ -100,15 +100,6 @@ async function classifyWithNsfwjs(buffer) {
     tensor.dispose(); // prevent TF memory leak — must always run
   }
   return predictions; // [{className, probability}, ...]
-}
-
-// Returns true if nsfwjs is confident enough to block as porn outright.
-function nsfwjsBlocks(predictions) {
-  const byClass = Object.fromEntries(predictions.map(p => [p.className, p.probability]));
-  if ((byClass['Porn']   ?? 0) >= FILTER_NSFWJS_BLOCK_PORN) return true;
-  if ((byClass['Hentai'] ?? 0) >= FILTER_NSFWJS_BLOCK_PORN) return true;
-  if ((byClass['Sexy']   ?? 0) >= FILTER_NSFWJS_BLOCK_SEXY) return true;
-  return false;
 }
 
 // Returns true if nsfwjs is very confident the image is clean — skip moondream2.
@@ -184,7 +175,7 @@ async function classifyWithMoondream(buffer) {
 // ---------------------------------------------------------------------------
 
 // Bump when the filter gets stricter: every pool file is re-checked before it can be posted again.
-export const FILTER_VERSION = 2;
+export const FILTER_VERSION = 3;   // 3 = v2.6.0 nudity model (OCR from v2 is reused, see step 6)
 
 const VISION_MODEL   = process.env.FILTER_VISION_MODEL || MODEL;
 const OCR_TIMEOUT_MS = Number(process.env.FILTER_OCR_TIMEOUT_MS ?? 120_000);
@@ -272,7 +263,7 @@ function whereWhenFromUrl(url) {
   return m ? { channelId: m[1], postedAt: snowflakeMs(m[2]) } : {};
 }
 
-async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false, sourceUserId = null, messageUrl = null, ocrText = null, actions = null, channelId = null, postedAt = null, blockId = null }) {
+async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, isPostTime = false, sourceUserId = null, messageUrl = null, ocrText = null, nsfwScoreText = null, actions = null, channelId = null, postedAt = null, blockId = null }) {
   const fromUrl = whereWhenFromUrl(sourceUrl);
   channelId = channelId ?? fromUrl.channelId ?? null;
   postedAt  = postedAt  ?? fromUrl.postedAt  ?? null;
@@ -304,7 +295,8 @@ async function sendReport({ filepath, hashMd5, reason, nsfwjsJson = null, moondr
     sourceUrl     ? `**Source URL:** <${sourceUrl}>` : null,
     actions       ? `**Done:** ${actions}` : null,
     ocrText       ? `**Text read:** \`${String(ocrText).replace(/`/g, "'").replace(/\s+/g, ' ').slice(0, 300)}\`` : null,
-    nsfwjsJson    ? `**nsfwjs:** \`${nsfwjsJson.slice(0, 300)}\`` : null,
+    nsfwScoreText ? `**Nudity model:** ${nsfwScoreText}` : null,
+    nsfwjsJson    ? `**nsfwjs (log only):** \`${nsfwjsJson.slice(0, 300)}\`` : null,
     moondreamRaw  ? `**moondream2:** \`${String(moondreamRaw).slice(0, 200)}\`` : null,
   ].filter(Boolean).join('\n');
 
@@ -367,21 +359,34 @@ export async function runSaveFilter(filepath, sourceUrl = null, ctx = {}) {
     return block('video_unscannable', { hashMd5, report: false });
   }
 
-  // 5. nsfwjs pre-screen
-  let predictions = null;
-  let nsfwjsJson  = null;
+  // 5. Nudity check — v2.6.0: the Falconsai model decides (filter/nsfwModel.js). nsfwjs still runs, but only so
+  //    its scores show in reports and the log for comparison; it no longer blocks anything. Fails closed.
+  let nsfwjsJson = null;
   try {
-    predictions = await classifyWithNsfwjs(buffer);
-    nsfwjsJson  = JSON.stringify(predictions);
+    nsfwjsJson = JSON.stringify(await classifyWithNsfwjs(buffer));
   } catch (e) {
-    console.error('[filter] nsfwjs error:', e?.message || e);
+    console.error('[filter] nsfwjs error (log only):', e?.message || e);
   }
-  if (predictions && nsfwjsBlocks(predictions)) {
-    return block('nsfwjs_porn', { hashMd5, nsfwjsJson, blocklist: true, label: 'porn/explicit (nsfwjs)' });
+  let nsfw;
+  try {
+    nsfw = await nsfwScore(buffer);
+  } catch (e) {
+    console.warn(`[filter] nsfw model unavailable (${e?.message || e}) — not caching ${path.basename(filepath)}`);
+    return block('nsfw_model_unavailable', { hashMd5, nsfwjsJson, report: false, retry: true });
+  }
+  const scores = `nsfw ${(nsfw * 100).toFixed(1)}%`;
+  if (nsfw >= FILTER_NSFW_BLOCK) {
+    // not hash-blocklisted: the model is deterministic, so a re-post is blocked again anyway, and a later
+    // threshold change (or a /greenunblock) isn't fighting a permanent entry
+    return block('nsfw_model', { hashMd5, nsfwjsJson, nsfwScoreText: scores, label: `nudity/explicit (${scores})` });
   }
 
-  // 6. Text layer — fails closed.
-  const ocr = await readImageText(buffer);
+  // 6. Text layer — fails closed. A file whose text was already read and passed (scanned at v2+) keeps that
+  //    reading, so a filter-version bump that only changes the nudity check doesn't redo ~9 s of OCR per file.
+  const prev = getScan(hashMd5);
+  const ocr = (prev?.filter_version ?? 0) >= 2
+    ? { ok: true, text: prev.ocr_text ?? '', minors: false }
+    : await readImageText(buffer);
   if (!ocr.ok) {
     console.warn(`[filter] text check unavailable (${ocr.error}) — not caching ${path.basename(filepath)}`);
     return block('ocr_unavailable', { hashMd5, nsfwjsJson, report: false, retry: true });

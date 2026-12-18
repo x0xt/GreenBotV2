@@ -20,6 +20,14 @@
         hash = "sha256-f1ENJUbj214QsdEZRjaJAD1YeEKJKtPJW8pRz4KCAXM=";
       };
 
+      # v2.6.0 image filter's nudity model: Falconsai/nsfw_image_detection (Apache-2.0) as ONNX, pinned revision.
+      # Its own store path, so code releases don't re-ship its 343 MB. Read by filter/nsfwModel.js.
+      nsfwModel = pkgs.fetchurl {
+        name = "falconsai-nsfw-image-detection.onnx";
+        url = "https://huggingface.co/onnx-community/nsfw_image_detection-ONNX/resolve/1ceb3c7fe1e9f3f2507e6df577437f23a9149fd5/onnx/model.onnx";
+        sha256 = "a4316a4fb750169ac4fcabaabee1fcbd982b0ee8c0cc63fe3e944954bb9a7d9c";
+      };
+
       version = (lib.importJSON ./package.json).version;
 
       # Split in two so a code change ships a few hundred KB, not ~800 MB:
@@ -40,7 +48,7 @@
         version = "0.0.0";
         inherit nodejs;
         src = depsSrc;
-        npmDepsHash = "sha256-ef4qnNNLOqbeypO2qCG7Ru3MDzbO91fuPuW7zgdDn20=";   # changed 2026-12-18: lock is now re-serialised with the version stripped
+        npmDepsHash = "sha256-uLXJEDsiEV5VkKWsKMfgETLRswd1nT8d6LkF+mbVEq0=";   # changed 2026-12-18: v2.6.0 adds onnxruntime-node
         dontNpmBuild = true;     # no build step — plain ESM
         npmInstallFlags = [ "--omit=dev" ];
 
@@ -54,7 +62,15 @@
           tfdir=node_modules/@tensorflow/tfjs-node/deps
           mkdir -p $tfdir
           tar xzf ${libtensorflow} -C $tfdir
+          # onnxruntime-node's install script would download CUDA binaries; the CPU library is in the package
+          export ONNXRUNTIME_NODE_INSTALL=skip
           npm rebuild --offline
+          # keep only onnxruntime's linux-x64 CPU library: other platforms are dead weight and the CUDA/TensorRT
+          # providers need libcuda, which autoPatchelf can't satisfy
+          ort=node_modules/onnxruntime-node/bin/napi-v6
+          find $ort -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} +
+          find $ort/linux -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} +
+          rm -f $ort/linux/x64/libonnxruntime_providers_{cuda,tensorrt}.so
           rm -rf node_modules/@img/*linuxmusl*   # musl builds of sharp; unused on glibc and unpatchable
           rm -rf $tfdir/include                  # C headers, only needed to compile the binding
         '';
@@ -96,6 +112,7 @@
           mkdir -p logs medias/pool
           ln -sfn $app/medias/lobotomy.gif medias/lobotomy.gif
           export NODE_ENV=production
+          export GREENBOT_NSFW_MODEL=${nsfwModel}
           exec ${nodejs}/bin/node $app/src/index.js
           EOF
           chmod +x $out/bin/greenbot

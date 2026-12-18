@@ -142,7 +142,6 @@ export const MYSTIQUE_EVASIVE_LINES = [
 // --- Content Filter ---
 export const FILTER_DB_PATH                  = path.join(DATA_DIR, 'filter.db');
 export const FILTER_NSFWJS_FAST_PASS_NEUTRAL = 0.90;
-export const FILTER_NSFWJS_BLOCK_PORN        = 0.40;
-export const FILTER_NSFWJS_BLOCK_SEXY        = 0.70;
+export const FILTER_NSFW_BLOCK               = 0.85;   // v2.6.0 nudity model (filter/nsfwModel.js); nsfwjs is log-only
 export const FILTER_MOONDREAM_TIMEOUT_MS     = 30_000;
 export const FILTER_HASH_RETRY_MAX           = 10;
