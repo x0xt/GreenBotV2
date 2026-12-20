@@ -14,9 +14,14 @@ export async function execute(interaction) {
   const id = interaction.options.getInteger('id', true);
   const b = liftBlock(id);
   if (!b) return interaction.reply({ content: `no Block #${id}.`, flags: 64 });
-  console.log(`[filter] Block #${id} lifted by ${interaction.user.id} (${b.reason})`);
+  if (b.refused) {
+    console.log(`[filter] Block #${id} lift REFUSED for ${interaction.user.id} (${b.reason})`);
+    return interaction.reply({ content: `Block #${id} is a child-abuse block (${b.reason}) — those can't be lifted from Discord.`, flags: 64 });
+  }
+  console.log(`[filter] Block #${id} lifted by ${interaction.user.id} (${b.reason}) — hash allowlisted`);
   await interaction.reply({
-    content: `lifted Block #${id} (${b.detail || b.reason}). that image can be saved again next time someone posts it.`,
+    content: `lifted Block #${id} (${b.detail || b.reason}). that image is cleared for good: the nudity check skips it from now on `
+      + `(the text check still runs). it gets saved next time someone posts it.`,
     flags: 64,
   });
 }

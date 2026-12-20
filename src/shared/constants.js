@@ -142,6 +142,16 @@ export const MYSTIQUE_EVASIVE_LINES = [
 // --- Content Filter ---
 export const FILTER_DB_PATH                  = path.join(DATA_DIR, 'filter.db');
 export const FILTER_NSFWJS_FAST_PASS_NEUTRAL = 0.90;
-export const FILTER_NSFW_BLOCK               = 0.85;   // v2.6.0 nudity model (filter/nsfwModel.js); nsfwjs is log-only
+// v2.7.0 nudity decision — filter/verdict.js explains the rules
+export const FILTER_NSFW_BLOCK               = 0.85;   // Falconsai alone blocks at this
+export const FILTER_AGREE_FALCONSAI          = 0.50;   // ...or Falconsai at least this AND
+export const FILTER_AGREE_NSFWJS             = 0.80;   //    nsfwjs Porn+Hentai at least this
+export const FILTER_DISAGREE_NSFWJS          = 0.90;   // nsfwjs this sure while Falconsai isn't → logged, not blocked
+// v2.7.0 filter queue (filter/queue.js)
+export const FILTER_QUEUE_ROOT               = path.resolve('./medias/incoming');  // waiting files; NOT inside the pool
+export const FILTER_QUEUE_MAX                = Number(process.env.FILTER_QUEUE_MAX ?? 2000);      // hard cap: newer images are skipped
+export const FILTER_QUEUE_ALERT_DEPTH        = Number(process.env.FILTER_QUEUE_ALERT_DEPTH ?? 300);
+export const FILTER_QUEUE_ALERT_AGE_MS       = Number(process.env.FILTER_QUEUE_ALERT_AGE_MS ?? 12 * 3600_000);
+export const FILTER_QUEUE_MAX_ATTEMPTS       = 8;      // a file the models can't judge after this many tries is dropped
 export const FILTER_MOONDREAM_TIMEOUT_MS     = 30_000;
 export const FILTER_HASH_RETRY_MAX           = 10;

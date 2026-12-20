@@ -6,6 +6,7 @@ import { IMAGE_POOL_ROOT, IMAGE_POOL_MAX_FILES } from '../../shared/constants.js
 import { ensureDir } from '../user/userMemory.js'; // We can reuse this helper
 import { isHashBlocked, logFilterDecision, getScan, firstSourceUrl } from '../../../filter/filterDb.js';
 import { runSaveFilter, FILTER_VERSION } from '../../../filter/contentFilter.js';
+import { withLane, queueHasWork } from '../../../filter/queue.js';
 
 // Pool filenames are random and never rewritten, so a file's hash never changes — cache it.
 const hashCache = new Map();
@@ -52,20 +53,23 @@ export async function getRandomImage() {
   return null; // nothing cleared yet
 }
 
-// Background re-check of every pool file that hasn't passed the current filter. One file at a time so it
-// doesn't hog Ollama; stops the pass (and retries later) if the vision model is unavailable.
+// Background re-check of every pool file that hasn't passed the current filter. One file at a time, in the same
+// lane as the filter queue (v2.7.0), and it stops the pass whenever new images are waiting — those come first.
+// Also stops (retries later) if the models are unavailable.
 let sweeping = false;
 export async function sweepPool() {
   if (sweeping) return;
   sweeping = true;
-  let checked = 0, removed = 0, failsInARow = 0;
+  let checked = 0, removed = 0, failsInARow = 0, yielded = false;
   try {
     for (const name of await getPoolFiles()) {
       const filepath = path.join(IMAGE_POOL_ROOT, name);
       let md5;
       try { md5 = await hashOf(filepath); } catch { continue; }
       if (passedCurrentFilter(md5)) continue;
-      const v = await runSaveFilter(filepath, firstSourceUrl(name), { isPostTime: true }).catch(e => ({ ok: false, retry: true, reason: e?.message }));
+      if (queueHasWork()) { yielded = true; break; }
+      const v = await withLane(() => runSaveFilter(filepath, firstSourceUrl(name), { isPostTime: true }))
+        .catch(e => ({ ok: false, retry: true, reason: e?.message }));
       checked++;
       if (v.ok) { failsInARow = 0; continue; }
       if (v.retry) {
@@ -82,7 +86,7 @@ export async function sweepPool() {
     }
   } finally {
     sweeping = false;
-    if (checked) console.log(`[pool-sweep] pass done: ${checked} checked, ${removed} removed`);
+    if (checked) console.log(`[pool-sweep] pass done: ${checked} checked, ${removed} removed${yielded ? ' (paused for the queue)' : ''}`);
   }
 }
 

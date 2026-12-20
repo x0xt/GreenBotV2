@@ -8,14 +8,13 @@ import crypto from 'crypto';
 import {
   IMAGE_ALLOWED_EXTENSIONS,
   IMAGE_MAX_SIZE_BYTES,
-  IMAGE_POOL_ROOT,
+  FILTER_QUEUE_ROOT,
 } from '../../shared/constants.js';
 
 import { fetchWithTimeout } from '../../shared/network.js';
 import { ensureDir } from '../user/userMemory.js';
-import { prunePool } from './imagePool.js';
-import { runSaveFilter, sendReport } from '../../../filter/contentFilter.js';
-import { isBanned, autoBanForSaleAd } from '../moderation/ban.js';
+import { enqueue } from '../../../filter/queue.js';
+import { isBanned } from '../moderation/ban.js';
 
 // ---------- helpers ----------
 
@@ -161,35 +160,30 @@ async function saveImageFromUrl(inputUrl, msg = null) {
       return false;
     }
 
-    await ensureDir(IMAGE_POOL_ROOT);
+    // v2.7.0: download into the queue dir, not the pool. filter/queue.js checks it and moves it into the pool
+    // only if it passes; nothing in the queue dir is ever posted.
+    await ensureDir(FILTER_QUEUE_ROOT);
 
     const filename = `${crypto.randomBytes(16).toString('hex')}${ext}`;
-    const filepath = path.join(IMAGE_POOL_ROOT, filename);
+    const filepath = path.join(FILTER_QUEUE_ROOT, filename);
 
-    await pipeline(response.body, createWriteStream(filepath));
-    console.log(`IMAGE: saved ${resolved} → ${filename}`);
-
-    // Content filter — Layer 1 (save-time). Fails closed: a filter crash means the image is not kept.
-    const verdict = await runSaveFilter(filepath, resolved, {
-      sourceUserId: msg?.author?.id ?? null,
-      messageUrl: msg?.url ?? null,
-      channelId: msg?.channelId ?? null,
-      postedAt: msg?.createdTimestamp ?? null,
-    }).catch(e => {
-      console.error('[filter] runSaveFilter threw:', e?.message || e);
-      return { ok: false, saleAd: false, reason: 'filter_crash' };
-    });
-    if (!verdict.ok) {
+    try {
+      await pipeline(response.body, createWriteStream(filepath));
+    } catch (e) {
       await unlink(filepath).catch(() => {});
-      console.log(`IMAGE: not kept ${filename} (${verdict.reason})`);
-      if (verdict.saleAd && msg) {
-        const actions = await autoBanForSaleAd(msg, 'image');
-        await sendReport({ filepath, hashMd5: verdict.hashMd5, reason: 'CSAM sale ad in image — poster auto-banned', sourceUrl: resolved, sourceUserId: msg.author?.id, messageUrl: msg.url, channelId: msg.channelId, postedAt: msg.createdTimestamp, actions });
-      }
-      return false;
+      throw e;
     }
-
-    await prunePool();
+    const id = await enqueue(filepath, {
+      source_url: resolved,
+      source_user_id: msg?.author?.id ?? null,
+      message_id: msg?.id ?? null,
+      channel_id: msg?.channelId ?? null,
+      guild_id: msg?.guildId ?? null,
+      message_url: msg?.url ?? null,
+      posted_at: msg?.createdTimestamp ?? null,
+    });
+    if (id === null) return false;
+    console.log(`IMAGE: queued ${resolved} → ${filename} (#${id})`);
     return true;
   } catch (e) {
     console.error(`IMAGE ERR: ${inputUrl}`, e?.message || e);

@@ -1,0 +1,36 @@
+# Weekly dependency updates (v2.7.0). Runs Saturday so merged updates are in main before the fleet's
+# Sunday 18:00 UTC `nix flake update` (x0xt/fleet), which is what ships GreenBot to bot-01.
+#
+# Minor/patch updates come as ONE grouped PR and auto-merge once CI (`nix flake check`: build + unit tests +
+# the filter regression set) passes — see workflows/dependabot-automerge.yml. Major updates are separate PRs and
+# wait for a human: they can change behaviour (a new nsfwjs model, a discord.js API change).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    commit-message:
+      prefix: deps
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+      time: "06:00"
+      timezone: Etc/UTC
+    labels: [dependencies]
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,12 +1,13 @@
 {
   "name": "greenbot-v2",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "description": "A chaotic Discord bot.",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "deploy": "node deploy-commands.js"
+    "deploy": "node deploy-commands.js",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "@tensorflow/tfjs-node": "^4.22.0",
@@ -14,7 +15,7 @@
     "better-sqlite3": "^12.2.0",
     "discord.js": "^14.15.2",
     "dotenv": "^16.4.5",
-    "nsfwjs": "^4.3.0",
+    "nsfwjs": "^4.4.0",
     "onnxruntime-node": "^1.30.0",
     "sharp": "^0.34.5",
     "sqlite": "^5.1.1",

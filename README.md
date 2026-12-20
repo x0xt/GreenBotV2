@@ -108,21 +108,42 @@ DATA_DIR=/path/to/data node scripts/learn-report.mjs [userId]
 | `/greenban @user [reason]` | owner / admin | GreenBot ignores them completely; their pool images are purged. |
 | `/greenunban @user` | owner / admin | Lifts a greenban. |
 | `/greenbans` | owner / admin | Lists who's banned. |
-| `/greenunblock id:<n>` | owner / admin | Lifts a false filter block (`Block #n` in the report channel). |
+| `/greenunblock id:<n>` | owner / admin | Lifts a false filter block (`Block #n` in the report channel) for good. |
 
 Old `!gb` prefix commands just point people at the slash commands.
 
 ## Image pool and content filter
 
 GreenBot downloads images posted in the server into a pool (max 500, oldest pruned) that he re-posts from.
-Before an image is saved:
+Nothing goes into the pool unchecked (v2.7.0):
 
-1. its MD5 is checked against a local blocklist,
-2. [nsfwjs](https://github.com/infinitered/nsfwjs) classifies it on CPU. Porn/hentai/explicit content is blocked.
+1. The image is downloaded into `medias/incoming/` and put in a **queue** (`filter/queue.js`). One worker checks one
+   image at a time, oldest first; only images that pass are moved into `medias/pool/`. The queue survives restarts.
+2. Its MD5 is checked against the hash blocklist. Videos are not collected (nothing here can look inside them).
+3. **Two nudity models** look at up to 8 frames each (`filter/verdict.js` decides):
+   [Falconsai](https://huggingface.co/Falconsai/nsfw_image_detection) (ONNX, main judge) blocks on its own at 85 %;
+   [nsfwjs](https://github.com/infinitered/nsfwjs) InceptionV3 only counts when it agrees (Falconsai ≥ 50 % and nsfwjs
+   Porn+Hentai ≥ 80 %). nsfwjs alone never blocks: it calls cartoons and skin-toned memes porn.
+4. **Text layer:** the local vision model reads any text in the image and `filter/csamText.js` matches it. A CSAM sale
+   ad gets the poster greenbanned and the message deleted.
 
-Every image is hash-checked again before it is posted, so anything blocklisted later never goes out. Blocks are logged
-to `data/filter.db` and reported to a configured channel. A moondream2 gore check exists in `filter/` but is **disabled**
-(too many false positives); there is a stub for Thorn Safer / PhotoDNA hash matching.
+Anything the models can't judge (model down) is retried with backoff and dropped after 8 tries: the filter fails
+closed. Every pool image is hash-checked again before it is posted, and files are only posted once they passed the
+current `FILTER_VERSION` (a background sweep re-checks older ones). Blocks are logged to `data/filter.db` and reported
+as **Block #N** to `FILTER_REPORT_CHANNEL`; `/greenunblock id:N` lifts a false one for good (child-abuse blocks can't be
+lifted). The queue logs `[filter-queue] depth=…` hourly and pings the report channel if it is 300 deep or 12 h behind.
+
+`scripts/filter-eval.mjs <files>` scores images with both models without touching the database.
+`tests/fixtures/manifest.json` is the regression set: every confirmed false block goes in there.
+There is a stub for Thorn Safer / PhotoDNA hash matching.
+
+## Keeping it current
+
+Dependabot opens one grouped PR a week (Saturday) for minor/patch npm updates — nsfwjs, onnxruntime, tfjs included —
+which **auto-merges once CI passes**. CI is `nix flake check`: both packages build, and every test runs with the real
+models, including the filter regression set. Major updates wait for a human. `model-watch` checks Hugging Face weekly
+for a new Falconsai file and opens a PR (not auto-merged). The fleet's Sunday `nix flake update` then ships main to
+bot-01. Run the tests locally with `nix flake check -L`.
 
 ## What it stores
 
@@ -136,7 +157,8 @@ training. Without it, nothing is sent anywhere except Discord and the local Olla
 | Chat log | `logs/guilds/<guild>.log`, `logs/dm/<user>.log` | Every exchange with GreenBot: username, message, his reply. Bots excluded. |
 | Learning | `data/learn.json` | Per user ID: hit/try counts per knob, and their top 200 words with counts, from **all** their messages in the server. |
 | Image pool | `medias/pool/` | Up to 500 images downloaded from the server. |
-| Filter log | `data/filter.db` | Blocked image hashes, source URLs, classifier output. |
+| Filter log | `data/filter.db` | Blocked image hashes, source URLs, both models' scores, the filter queue. |
+| Filter queue | `medias/incoming/` | Images waiting to be checked; deleted or moved into the pool once checked. |
 | Milestones | `data/milestones.db` | Message counts per user (for the easter eggs). |
 | Suggestions / to-dos | `data/suggestions.json`, `data/todo/` | What was submitted, by whom. |
 
@@ -227,7 +249,9 @@ src/
   features/media/          image pool collector + picker
   features/faq/            "what is this server about" auto-reply
   shared/                  constants, cooldowns, probabilities
-filter/                    nsfwjs content filter + blocklist DB
+filter/                    content filter: queue, nudity models + verdict, text layer, blocklist DB
+scripts/filter-eval.mjs    score images with the filter models (tuning, checking a false block)
+tests/                     node:test suites + the filter regression set (run by `nix flake check`)
 LLM/modelfile/             Modelfile7 (current persona) + earlier experiments
 scripts/learn-report.mjs   what learn/ has figured out
 greenbot-image-service/    legacy Go image-generation service, not used by the current bot

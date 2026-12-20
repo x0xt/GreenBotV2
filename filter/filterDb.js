@@ -70,7 +70,46 @@ export function initFilterDb() {
       ocr_text       TEXT,
       lifted         INTEGER NOT NULL DEFAULT 0
     );
+
+    -- v2.7.0: images a human cleared with /greenunblock. The nudity models are skipped for these hashes (they are
+    -- deterministic, so without this a lifted nudity block came straight back). The text layer still runs.
+    CREATE TABLE IF NOT EXISTS hash_allow (
+      hash_md5 TEXT PRIMARY KEY,
+      added_at INTEGER NOT NULL,
+      block_id INTEGER
+    );
+
+    -- v2.7.0: the filter queue (filter/queue.js). Downloaded images wait in medias/incoming until checked;
+    -- only images that pass are moved into the pool. Survives restarts.
+    CREATE TABLE IF NOT EXISTS filter_queue (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts             INTEGER NOT NULL,
+      filepath       TEXT    NOT NULL,
+      source_url     TEXT,
+      source_user_id TEXT,
+      message_id     TEXT,
+      channel_id     TEXT,
+      guild_id       TEXT,
+      message_url    TEXT,
+      posted_at      INTEGER,
+      attempts       INTEGER NOT NULL DEFAULT 0,
+      next_try       INTEGER NOT NULL,
+      last_error     TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_fq_next ON filter_queue(next_try);
+
+    -- v2.7.0: one row per finished queue item, for throughput/latency stats (pruned to 30 days)
+    CREATE TABLE IF NOT EXISTS filter_queue_done (
+      ts       INTEGER NOT NULL,
+      waited   INTEGER NOT NULL,
+      took     INTEGER NOT NULL,
+      outcome  TEXT    NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_fqd_ts ON filter_queue_done(ts);
   `);
+  // v2.7.0: both models' scores per decision (older rows keep only nsfwjs_json)
+  const cols = db.prepare(`PRAGMA table_info(filter_log)`).all().map(c => c.name);
+  if (!cols.includes('scores_json')) db.exec(`ALTER TABLE filter_log ADD COLUMN scores_json TEXT`);
 
   return db;
 }
@@ -81,9 +120,25 @@ if (!db) initFilterDb();
 // Prepared statements (cached after first init)
 const stmts = {
   logInsert: () => db.prepare(`
-    INSERT INTO filter_log (ts, filepath, hash_md5, decision, reason, nsfwjs_json, moondream_raw, source_url)
-    VALUES (@ts, @filepath, @hash_md5, @decision, @reason, @nsfwjs_json, @moondream_raw, @source_url)
+    INSERT INTO filter_log (ts, filepath, hash_md5, decision, reason, nsfwjs_json, moondream_raw, source_url, scores_json)
+    VALUES (@ts, @filepath, @hash_md5, @decision, @reason, @nsfwjs_json, @moondream_raw, @source_url, @scores_json)
   `),
+  allowCheck:  () => db.prepare(`SELECT 1 FROM hash_allow WHERE hash_md5 = ?`),
+  allowInsert: () => db.prepare(`INSERT OR REPLACE INTO hash_allow (hash_md5, added_at, block_id) VALUES (?, ?, ?)`),
+  qInsert:  () => db.prepare(`INSERT INTO filter_queue (ts, filepath, source_url, source_user_id, message_id, channel_id, guild_id, message_url, posted_at, next_try)
+                              VALUES (@ts, @filepath, @source_url, @source_user_id, @message_id, @channel_id, @guild_id, @message_url, @posted_at, @ts)`),
+  qNext:    () => db.prepare(`SELECT * FROM filter_queue WHERE next_try <= ? ORDER BY next_try, id LIMIT 1`),
+  qNextDue: () => db.prepare(`SELECT MIN(next_try) AS t FROM filter_queue`),
+  qDelete:  () => db.prepare(`DELETE FROM filter_queue WHERE id = ?`),
+  qGet:     () => db.prepare(`SELECT * FROM filter_queue WHERE id = ?`),
+  qRetry:   () => db.prepare(`UPDATE filter_queue SET attempts = attempts + 1, next_try = ?, last_error = ? WHERE id = ?`),
+  qStats:   () => db.prepare(`SELECT COUNT(*) AS depth, MIN(ts) AS oldest, SUM(next_try <= @now) AS due FROM filter_queue`),
+  qAll:     () => db.prepare(`SELECT id, filepath FROM filter_queue`),
+  qDone:    () => db.prepare(`INSERT INTO filter_queue_done (ts, waited, took, outcome) VALUES (?, ?, ?, ?)`),
+  qDoneSince: () => db.prepare(`SELECT COUNT(*) AS n, AVG(waited) AS waited, AVG(took) AS took, MAX(waited) AS maxWaited,
+                                SUM(outcome = 'passed') AS passed, SUM(outcome = 'blocked') AS blocked, SUM(outcome = 'dropped') AS dropped
+                                FROM filter_queue_done WHERE ts >= ?`),
+  qDonePrune: () => db.prepare(`DELETE FROM filter_queue_done WHERE ts < ?`),
   hashCheck:  () => db.prepare(`SELECT 1 FROM hash_blocklist WHERE hash_md5 = ?`),
   hashInsert: () => db.prepare(`INSERT OR IGNORE INTO hash_blocklist (hash_md5, added_at, reason) VALUES (?, ?, ?)`),
   hashDelete: () => db.prepare(`DELETE FROM hash_blocklist WHERE hash_md5 = ?`),
@@ -105,9 +160,10 @@ function stmt(name) {
   return _stmtCache[name];
 }
 
-export function logFilterDecision({ filepath, hashMd5 = null, decision, reason = null, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null }) {
+export function logFilterDecision({ filepath, hashMd5 = null, decision, reason = null, nsfwjsJson = null, moondreamRaw = null, sourceUrl = null, scoresJson = null }) {
   try {
     stmt('logInsert').run({
+      scores_json:  scoresJson,
       ts:           Date.now(),
       filepath,
       hash_md5:     hashMd5,
@@ -221,10 +277,42 @@ export function getBlock(id) {
   try { return stmt('blockGet').get(Number(id)) ?? null; } catch { return null; }
 }
 
-// Lift a block: the hash leaves the blocklist so the image can be saved/posted again.
+// Lift a block: the hash leaves the blocklist AND (v2.7.0) is allowlisted, so the nudity models don't simply
+// block it again the next time it is posted. Child-abuse blocks (csam_text, vision_minors, photodna, sale ads)
+// can't be lifted by hash at all — returns { refused: true } for those.
+export const UNLIFTABLE_REASONS = new Set(['csam_text', 'vision_minors', 'photodna_match']);
 export function liftBlock(id) {
   const b = getBlock(id);
   if (!b) return null;
-  if (b.hash_md5) { removeFromBlocklist(b.hash_md5); stmt('blockLift').run(b.hash_md5); }
+  if (UNLIFTABLE_REASONS.has(b.reason)) return { ...b, refused: true };
+  if (b.hash_md5) {
+    removeFromBlocklist(b.hash_md5);
+    stmt('blockLift').run(b.hash_md5);
+    stmt('allowInsert').run(b.hash_md5, Date.now(), b.id);
+  }
   return b;
 }
+
+export function isHashAllowed(hashMd5) {
+  try { return !!hashMd5 && !!stmt('allowCheck').get(hashMd5); } catch { return false; }
+}
+
+// ---------------------------------------------------------------------------
+// Filter queue (v2.7.0) — used by filter/queue.js
+// ---------------------------------------------------------------------------
+export const queueDb = {
+  insert: (row) => Number(stmt('qInsert').run({
+    ts: Date.now(), source_url: null, source_user_id: null, message_id: null, channel_id: null,
+    guild_id: null, message_url: null, posted_at: null, ...row,
+  }).lastInsertRowid),
+  next:    (now = Date.now()) => stmt('qNext').get(now) ?? null,
+  nextDue: () => stmt('qNextDue').get()?.t ?? null,
+  remove:  (id) => stmt('qDelete').run(id),
+  get:     (id) => stmt('qGet').get(id) ?? null,
+  retry:   (id, nextTry, err) => stmt('qRetry').run(nextTry, err ? String(err).slice(0, 300) : null, id),
+  stats:   (now = Date.now()) => { const r = stmt('qStats').get({ now }); return { depth: r.depth, oldest: r.oldest, due: r.due ?? 0 }; },
+  all:     () => stmt('qAll').all(),
+  done:    (waited, took, outcome) => stmt('qDone').run(Date.now(), waited, took, outcome),
+  doneSince: (ts) => stmt('qDoneSince').get(ts),
+  pruneDone: (before) => stmt('qDonePrune').run(before),
+};

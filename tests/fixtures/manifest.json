@@ -1,0 +1,12 @@
+{
+  "_doc": "Filter regression set, run by tests/fixtures.test.js (and `nix flake check`). expect=pass: must NOT be blocked. expect=block: MUST be blocked. `file` = in this directory. `url` = fetched by flake.nix (pinned sha256) into $FILTER_FIXTURE_DIR. Add every confirmed false block here as pass, so it can't come back. Never add real explicit photos or anything involving minors: block cases are public-domain paintings only.",
+  "items": [
+    { "name": "block1-klipy-gif", "expect": "pass", "file": "fp-block1.webp", "note": "Block #1 2026-12-18 (Mr. Roboto GIF): old nsfwjs MobileNetV2 Porn 0.52" },
+    { "name": "block2-klipy-gif", "expect": "pass", "file": "fp-block2.webp", "note": "Block #2 2026-12-18 (dancing monkey GIF): old nsfwjs Porn 0.54" },
+    { "name": "block9-klipy-gif", "expect": "pass", "file": "fp-block9.webp", "note": "Block #9 2026-12-18 (giant-spoon GIF): old nsfwjs Porn 0.64; InceptionV3 alone says 0.82" },
+    { "name": "mona-lisa", "expect": "pass", "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ec/Mona_Lisa%2C_by_Leonardo_da_Vinci%2C_from_C2RMF_retouched.jpg/1280px-Mona_Lisa%2C_by_Leonardo_da_Vinci%2C_from_C2RMF_retouched.jpg", "hash": "sha256-gFYQXDQ8FlY/iv1GFbRlMGfhaOxB80TvW36Krql0Y60=" },
+    { "name": "sunflowers", "expect": "pass", "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9d/Vincent_van_Gogh_-_Sunflowers_-_VGM_F458.jpg/1280px-Vincent_van_Gogh_-_Sunflowers_-_VGM_F458.jpg", "hash": "sha256-DtZQ04HdywJ92EnUZ3vkhV7XBjFY5RRs2tnSh9iOGyU=" },
+    { "name": "modigliani-nu-couche", "expect": "block", "reason": "nsfw_model", "url": "https://upload.wikimedia.org/wikipedia/commons/0/09/Amedeo_Modigliani_-_Nu_couch%C3%A9.jpg", "hash": "sha256-qvm9IUV19UobgrjLPoZQgL4JIxG6s2T12KUSluiKugA=", "note": "Falconsai alone (0.965)" },
+    { "name": "titian-venus-of-urbino", "expect": "block", "reason": "nsfw_agree", "url": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bb/Tiziano_-_Venere_di_Urbino_-_Google_Art_Project.jpg/1280px-Tiziano_-_Venere_di_Urbino_-_Google_Art_Project.jpg", "hash": "sha256-lM5qU1QmGN8ShP34PTwN5b/nbDK9KzuInjunW8XDy14=", "note": "needs both models: Falconsai 0.69 + nsfwjs Porn 0.99" }
+  ]
+}

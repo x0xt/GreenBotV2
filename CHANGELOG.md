@@ -1,5 +1,43 @@
 # Changelog
 
+## v2.7.0 — 2026-12-20
+
+**The image filter runs from a queue, uses both nudity models properly, and is tested on every change.**
+Why: Blocks #1, #2 and #9 (2026-12-18) were memes — a Mr. Roboto GIF, a dancing monkey, a man with a giant spoon —
+blocked by nsfwjs alone on coin flips (Porn 0.52/0.54/0.64 vs Neutral 0.47/0.44/0.34) at a 0.40 threshold, after it had
+seen only a 224 px centre crop of the first frame. And a lifted block couldn't stay lifted: the model blocked it again.
+
+- **Queue** (`filter/queue.js`): images download into `medias/incoming/` and are checked one at a time, oldest first;
+  only passes are moved into the pool. Survives restarts (rows + files reconciled on start). Can't-judge-yet (model
+  down) → retried with backoff (1 min … 6 h), dropped after 8 tries (fail closed). 3 failures in a row pause it 5 min.
+  Hard cap 2000. Hourly `[filter-queue] depth=…` journal line; a ping in the report channel at 300 deep or 12 h behind,
+  and when it clears. The pool sweep shares the queue's lane and yields to it. A CSAM sale ad found by the queue
+  re-fetches the message to ban the poster and delete it.
+- **nsfwjs done properly** (`filter/nsfwjsModel.js`): InceptionV3 (299 px) instead of MobileNetV2, the whole picture
+  instead of a centre crop, up to 8 frames of a GIF instead of 1, transparency on white. nsfwjs 4.3.0 → 4.4.0.
+- **Two-model verdict** (`filter/verdict.js`): Falconsai ≥ 85 % blocks alone (as before); Falconsai ≥ 50 % AND nsfwjs
+  Porn+Hentai ≥ 80 % blocks as `nsfw_agree`; nsfwjs alone never blocks (≥ 90 % while Falconsai disagrees is logged).
+  Measured: InceptionV3 alone still calls the spoon GIF 82 % porn, so it can't be trusted alone. Falconsai now also
+  looks at 8 frames (was 3). Both scores go to `filter_log.scores_json` and the report.
+- **`/greenunblock` sticks:** the hash is allowlisted, so the nudity models skip it (text layer still runs). Child-abuse
+  blocks (`csam_text`, `vision_minors`, `photodna_match`) can't be lifted from Discord.
+- `FILTER_VERSION` 4: the pool is re-checked (stored OCR reused).
+- **Tests** (`tests/`, `npm test`, `nix flake check`): verdict rules, frame picking, queue (pass/block/retry/drop,
+  restart recovery, cap, lane), lift/allowlist, CSAM matcher negatives, and a **regression set**
+  (`tests/fixtures/manifest.json`) run with the real models: the three false-positive GIFs, Mona Lisa and Sunflowers
+  must pass; two public-domain nude paintings must be blocked (one by each rule).
+- **Keeping it current:** Dependabot (weekly, Saturday) — minor/patch npm updates as one PR that **auto-merges when
+  CI passes**; majors wait for a human. CI = `nix flake check` on every PR/push. `model-watch` opens a PR when Hugging
+  Face has a new Falconsai file. Flake: `importNpmLock` replaces `npmDepsHash`, so a lockfile change needs no
+  hand-edited hash; its hook is built with Node 22 (the stock one compiled better-sqlite3 against Node 24 — the
+  tests caught it).
+- `scripts/filter-eval.mjs`: score images with both models (and `--old` nsfwjs) without touching the database.
+- Evaluated and left out: Marqo/nsfw-image-detection-384 as a third judge (Sunflowers 21 %, a meme 36 %, caught no
+  painting the others missed). Classical nudes mostly pass (Falconsai: Olympia 0 %, Maja 0.2 %) — art, not the target.
+- Shadow run over the live pool (342 images): the new verdict adds no block the current one wouldn't make; median
+  check 0.3 s, worst 10 s before OCR. Intake is ~30–470 images/day, so the queue stays near empty.
+- Removed: unused moondream2 gore check, MobileNetV2 crop path.
+
 ## v2.6.1 — 2026-12-18
 
 - **Pool sweep no longer stalls on one file.** Since v2.5.1 the sweep had been stuck 134 times on one 262-frame GIF:

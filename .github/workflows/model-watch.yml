@@ -1,0 +1,68 @@
+# Weekly: is there a newer Falconsai ONNX model than the one pinned in flake.nix? Dependabot can't see Hugging
+# Face, so this does it. If there is, it pins the new revision + hash, runs `nix flake check` (regression set
+# included) and opens a PR with the result. Not auto-merged: a new model changes what gets blocked, so x0xt
+# merges it after a look. (nsfwjs's own models ship inside the npm package, so Dependabot covers those.)
+name: Model watch
+on:
+  schedule:
+    - cron: "17 5 * * 6"   # Saturday 05:17 UTC, before Dependabot and the Sunday fleet update
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  falconsai:
+    if: github.repository == 'x0xt/GreenBotV2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare pinned revision with Hugging Face
+        id: rev
+        run: |
+          repo=onnx-community/nsfw_image_detection-ONNX
+          pinned=$(grep -oP "huggingface.co/${repo}/resolve/\K[0-9a-f]{40}" flake.nix)
+          latest=$(curl -fsS "https://huggingface.co/api/models/${repo}/revision/main" | jq -r .sha)
+          echo "pinned=$pinned latest=$latest"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          # only the model file matters; a README-only commit is not an update
+          old=$(curl -fsSI "https://huggingface.co/${repo}/resolve/${pinned}/onnx/model.onnx" | grep -i '^x-linked-etag' | tr -d '\r"' | awk '{print $2}')
+          new=$(curl -fsSI "https://huggingface.co/${repo}/resolve/${latest}/onnx/model.onnx" | grep -i '^x-linked-etag' | tr -d '\r"' | awk '{print $2}')
+          echo "file sha256 pinned=$old latest=$new"
+          echo "changed=$([ -n "$new" ] && [ "$old" != "$new" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$new" >> "$GITHUB_OUTPUT"
+      - if: steps.rev.outputs.changed == 'true'
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Pin the new model and run the checks
+        if: steps.rev.outputs.changed == 'true'
+        id: check
+        run: |
+          sed -i "s/${{ steps.rev.outputs.pinned }}/${{ steps.rev.outputs.latest }}/" flake.nix
+          sed -i -E "/falconsai-nsfw-image-detection.onnx/,/sha256 =/ s/sha256 = \"[0-9a-f]{64}\"/sha256 = \"${{ steps.rev.outputs.sha256 }}\"/" flake.nix
+          git diff --stat
+          if nix flake check -L --keep-going > check.log 2>&1; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=FAILED" >> "$GITHUB_OUTPUT"; fi
+          tail -60 check.log > check-tail.log
+      - name: Open PR
+        if: steps.rev.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          branch="model-watch/falconsai-${{ steps.rev.outputs.latest }}"
+          git ls-remote --exit-code origin "refs/heads/$branch" && { echo "PR branch exists already"; exit 0; }
+          git config user.name "x0xt"; git config user.email "x0xt@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "model: Falconsai ONNX → ${{ steps.rev.outputs.latest }}"
+          git push origin "$branch"
+          {
+            echo "Hugging Face has a new Falconsai ONNX model file (\`onnx-community/nsfw_image_detection-ONNX\` @ ${{ steps.rev.outputs.latest }})."
+            echo
+            echo "**nix flake check (build + filter regression set): ${{ steps.check.outputs.result }}**"
+            echo
+            echo "Not auto-merged — a new model changes what gets blocked. Before merging, run \`scripts/filter-eval.mjs\` on bot-01's pool with both models and compare."
+            echo
+            echo '<details><summary>check log (tail)</summary>'; echo; echo '```'; cat check-tail.log; echo '```'; echo '</details>'
+          } > body.md
+          gh pr create --title "Falconsai model update (${{ steps.check.outputs.result }})" --body-file body.md --label dependencies

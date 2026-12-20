@@ -48,17 +48,28 @@
         version = "0.0.0";
         inherit nodejs;
         src = depsSrc;
-        npmDepsHash = "sha256-uLXJEDsiEV5VkKWsKMfgETLRswd1nT8d6LkF+mbVEq0=";   # changed 2026-12-18: v2.6.0 adds onnxruntime-node
+        # v2.7.0: no npmDepsHash. importNpmLock fetches each package by the integrity hash already in
+        # package-lock.json, so a lockfile change (a Dependabot PR) builds with no hand-edited hash.
+        npmDeps = pkgs.importNpmLock {
+          package = stripVersion (lib.importJSON ./package.json);
+          packageLock = stripVersion (lib.importJSON ./package-lock.json);
+        };
+        # The stock hook compiles native addons against nixpkgs' default Node (24); ours runs on 22, and
+        # better-sqlite3 (V8 API, not N-API) then fails to load: undefined symbol. Build the hook with our Node.
+        npmConfigHook = (pkgs.callPackages (pkgs.path + "/pkgs/build-support/node/import-npm-lock/hooks") { inherit nodejs; }).npmConfigHook;
         dontNpmBuild = true;     # no build step — plain ESM
         npmInstallFlags = [ "--omit=dev" ];
 
-        nativeBuildInputs = [ pkgs.python3 pkgs.autoPatchelfHook ];
+        # setuptools: sqlite3 pulls in an old node-gyp (8.x) that imports distutils, gone from Python 3.12+
+        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.setuptools ])) pkgs.autoPatchelfHook ];
         buildInputs = [ pkgs.stdenv.cc.cc.lib ];   # libstdc++ for the prebuilt libtensorflow / sharp libvips
 
         # The npm hook's own `npm rebuild` would run tfjs-node's install script before we can place
         # libtensorflow, so it skips scripts; they run below, after the library is in deps/lib.
         npmRebuildFlags = [ "--ignore-scripts" ];
-        postConfigure = ''
+        # preBuild, not postConfigure: importNpmLock's hook is itself a postConfigure hook and runs after a
+        # postConfigure string, i.e. before node_modules exists.
+        preBuild = ''
           tfdir=node_modules/@tensorflow/tfjs-node/deps
           mkdir -p $tfdir
           tar xzf ${libtensorflow} -C $tfdir
@@ -88,14 +99,14 @@
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
-            ./package.json ./deploy-commands.js ./src ./filter ./data ./memory ./medias/lobotomy.gif
+            ./package.json ./deploy-commands.js ./src ./filter ./scripts ./data ./memory ./medias/lobotomy.gif
           ];
         };
         installPhase = ''
           runHook preInstall
           app=$out/lib/greenbot
           mkdir -p $app $out/bin
-          cp -r package.json deploy-commands.js src filter $app/
+          cp -r package.json deploy-commands.js src filter scripts $app/
           ln -s ${greenbot-deps}/node_modules $app/node_modules
           mkdir -p $app/seed
           cp -r data $app/seed/data
@@ -120,7 +131,36 @@
         '';
         meta.mainProgram = "greenbot";
       };
+      # v2.7.0: filter regression set (tests/fixtures/manifest.json). The `url` fixtures (public-domain paintings) are
+      # fetched here, pinned by hash, so the tests run offline in the sandbox.
+      manifest = lib.importJSON ./tests/fixtures/manifest.json;
+      fixtureDir = pkgs.linkFarm "greenbot-filter-fixtures" (map (i: {
+        name = i.name;
+        path = pkgs.fetchurl {
+          name = "greenbot-fixture-${i.name}";
+          inherit (i) url hash;
+          curlOptsList = [ "-A" "greenbot-filter-tests/1.0 (https://github.com/x0xt/GreenBotV2)" ];   # Wikimedia wants a UA
+        };
+      }) (lib.filter (i: i ? url) manifest.items));
+
+      # `nix flake check` = every test in tests/, with the real models and fixtures. CI runs this on every PR
+      # (Dependabot's included), and it must pass before a dependency or model update can reach bot-01.
+      tests = pkgs.runCommand "greenbot-tests" {
+        nativeBuildInputs = [ nodejs ];
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [ ./package.json ./src ./filter ./tests ./scripts ];
+        };
+      } ''
+        cp -r $src work && chmod -R u+w work && cd work
+        ln -s ${greenbot-deps}/node_modules node_modules
+        export HOME=$TMPDIR GREENBOT_NSFW_MODEL=${nsfwModel} FILTER_FIXTURE_DIR=${fixtureDir} FILTER_FIXTURES_REQUIRED=1
+        node --test --test-reporter=spec tests/*.test.js 2>&1 | grep -v -e 'oneDNN' -e 'cpu_feature_guard' -e 'DeprecationWarning' -e 'trace-deprecation'
+        test ''${PIPESTATUS[0]} -eq 0
+        touch $out
+      '';
     in {
-      packages.${system} = { inherit greenbot greenbot-deps; default = greenbot; };
+      packages.${system} = { inherit greenbot greenbot-deps nsfwModel; default = greenbot; };
+      checks.${system} = { inherit tests greenbot; };
     };
 }
