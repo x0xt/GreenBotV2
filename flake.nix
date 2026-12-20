@@ -82,7 +82,10 @@
           find $ort -mindepth 1 -maxdepth 1 ! -name linux -exec rm -rf {} +
           find $ort/linux -mindepth 1 -maxdepth 1 ! -name x64 -exec rm -rf {} +
           rm -f $ort/linux/x64/libonnxruntime_providers_{cuda,tensorrt}.so
-          rm -rf node_modules/@img/*linuxmusl*   # musl builds of sharp; unused on glibc and unpatchable
+          # musl (Alpine) builds: unused on glibc and unpatchable by autoPatchelf. sharp ships them as @img/*linuxmusl*,
+          # better-sqlite3 >= 12.x as prebuilds/linuxmusl-*.node (Dependabot #1, 2026-12-20, broke the build until this)
+          rm -rf node_modules/@img/*linuxmusl*
+          find node_modules -path '*/prebuilds/*musl*' -prune -exec rm -rf {} +
           rm -rf $tfdir/include                  # C headers, only needed to compile the binding
         '';
 

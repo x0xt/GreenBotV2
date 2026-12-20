@@ -1,7 +1,7 @@
 # Weekly dependency updates (v2.7.0). Runs Saturday so merged updates are in main before the fleet's
 # Sunday 18:00 UTC `nix flake update` (x0xt/fleet), which is what ships GreenBot to bot-01.
 #
-# Minor/patch updates come as ONE grouped PR and auto-merge once CI (`nix flake check`: build + unit tests +
+# Minor/patch updates come as two grouped PRs (native-code packages, everything else) and auto-merge once CI (`nix flake check`: build + unit tests +
 # the filter regression set) passes — see workflows/dependabot-automerge.yml. Major updates are separate PRs and
 # wait for a human: they can change behaviour (a new nsfwjs model, a discord.js API change).
 version: 2
@@ -18,7 +18,14 @@ updates:
     commit-message:
       prefix: deps
     groups:
+      # Packages with native code (prebuilt binaries, autoPatchelf'd by the flake) in their own PR: they are what
+      # breaks (2026-12-20: sharp 0.35.6 segfaulted on load, better-sqlite3 added unpatchable musl prebuilds), and
+      # one of them failing CI must not hold back the plain-JS updates.
+      npm-native:
+        patterns: ["sharp", "better-sqlite3", "sqlite3", "onnxruntime-node", "@tensorflow/*", "nsfwjs"]
+        update-types: [minor, patch]
       npm-minor-patch:
+        patterns: ["*"]
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions
