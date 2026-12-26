@@ -17,7 +17,7 @@
     "dotenv": "^16.4.5",
     "nsfwjs": "^4.4.0",
     "onnxruntime-node": "^1.30.0",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.6",
     "sqlite": "^5.1.1",
     "sqlite3": "^5.1.7"
   }
